@@ -12,8 +12,10 @@ class Element {
   }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   setAttribute(name, value) { this[name] = value; }
+  focus() {}
   appendChild(child) { child.parent = this; this.children.push(child); return child; }
   append(child) { this.appendChild(child); }
+  replaceChildren(...children) { this.children = children; }
   remove() {
     if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
   }
@@ -67,14 +69,14 @@ element('lang').value = 'rw';
 element('retrieval').value = 'auto';
 const environment = {
   document: {getElementById: element, createElement: () => new Element()},
-  crypto: webcrypto, AbortController, Blob, FormData,
+  crypto: webcrypto, AbortController, Blob, FormData, TextDecoderStream,
   Audio, MediaRecorder: Recorder,
   SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
   navigator: {mediaDevices: {async getUserMedia() {
     if (microphoneError) throw microphoneError;
     return {getTracks: () => [{stop() { stoppedTracks++; }}]};
   }}},
-  setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
+  setTimeout(callback, delay) { timers.set(++timerId, {callback, delay}); return timerId; },
   clearTimeout(id) { timers.delete(id); },
   setInterval(callback) { sampleAudio = callback; return 1; },
   clearInterval() { sampleAudio = null; },
@@ -99,9 +101,16 @@ const environment = {
 const context = vm.createContext(environment);
 vm.runInContext(readFileSync('src/currator/static/app.js', 'utf8'), context);
 const flush = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  for (let i = 0; i < 60; i++) await Promise.resolve();
 };
 const value = source => vm.runInContext(source, context);
+const expire = delay => {
+  const timer = Array.from(timers).find(([, entry]) => entry.delay === delay);
+  assert.ok(timer, `Expected a pending ${delay}ms timer`);
+  timers.delete(timer[0]);
+  timer[1].callback();
+};
+const latestMessage = () => element('conversation').children.at(-1).textContent;
 
 (async () => {
   await flush();
@@ -202,6 +211,16 @@ const value = source => vm.runInContext(source, context);
   assert.equal(requests.filter(request => request.path === '/api/chat').length, beforeTurn + 1);
   assert.ok(element('conversation').children.some(entry => /Wabivuga nanone/.test(entry.textContent)));
   assert.equal(JSON.parse(requests.at(-1).options.body).language, 'rw');
+  const unclear = element('conversation').children.find(el => /Wabivuga nanone/.test(el.textContent));
+  const review = unclear.children.find(el => el.textContent === 'Reba ibyo numvise');
+  element('prompt').value = 'my draft';
+  review.listeners.click();
+  assert.equal(element('prompt').value, 'my draft');
+  element('prompt').value = '';
+  review.listeners.click();
+  assert.equal(element('prompt').value, 'Nagiye i Kigali');
+  assert.equal(requests.filter(request => request.path === '/api/chat').length, beforeTurn + 1);
+  element('prompt').value = '';
   console.log('PASS Unclear Kinyarwanda asks for a spoken retry without filling the composer');
 
   const tail = 'extra words '.repeat(100).trim();
@@ -221,6 +240,195 @@ const value = source => vm.runInContext(source, context);
   assert.equal(requests.slice(begin).map(r => JSON.parse(r.options.body).text).join(' '), tail);
   value('speech.player.onended()');
   console.log('PASS Long replies prefetch the next clip and speak the complete text in order');
+
+  const normalFetch = environment.fetch;
+  environment.fetch = async () => ({
+    ok: false, status: 502, json: () => JSON.parse('<html>Bad Gateway</html>'),
+  });
+  element('prompt').value = 'Keep my question';
+  element('chat-form').listeners.submit({preventDefault() {}});
+  await flush();
+  assert.match(latestMessage(), /unreadable response/);
+  assert.equal(element('prompt').value, 'Keep my question');
+  assert.equal(element('send').disabled, false);
+  console.log('PASS HTML gateway failure preserves the typed draft and permits retry');
+
+  let readLate;
+  let chatSignal;
+  let streamCanceled = false;
+  environment.fetch = async (_path, options) => {
+    chatSignal = options.signal;
+    return {
+      ok: true, headers: {get: () => 'application/x-ndjson'},
+      body: {pipeThrough: () => ({getReader: () => ({
+        read: () => new Promise(resolve => { readLate = resolve; }),
+        cancel: async () => { streamCanceled = true; }, releaseLock() {},
+      })})},
+    };
+  };
+  element('chat-form').listeners.submit({preventDefault() {}});
+  await flush();
+  expire(10000);
+  assert.equal(element('send').disabled, true);
+  expire(60000);
+  await flush();
+  assert.equal(chatSignal.aborted, true);
+  assert.equal(streamCanceled, true);
+  assert.match(latestMessage(), /took too long/);
+  assert.equal(element('prompt').value, 'Keep my question');
+  assert.equal(element('send').disabled, false);
+  readLate({done: false, value: '{"phase":"researching","reply":{"reply":"Late"}}\n'});
+  await flush();
+  assert.equal(value('phase'), 'idle');
+  assert.doesNotMatch(latestMessage(), /Late/);
+  console.log('PASS Stalled reply stream times out and late progress cannot change the console');
+
+  let sttLate;
+  environment.fetch = () => new Promise(resolve => { sttLate = resolve; });
+  await element('record').listeners.click();
+  await element('record').listeners.click();
+  await flush();
+  expire(60000);
+  await flush();
+  assert.equal(value('phase'), 'idle');
+  assert.match(latestMessage(), /Speech recognition took too long/);
+  sttLate({ok: true, json: async () => ({text: 'Late transcript'})});
+  await flush();
+  assert.doesNotMatch(latestMessage(), /Late transcript/);
+  console.log('PASS Stalled transcription releases the console and ignores late text');
+
+  const normalMic = environment.navigator.mediaDevices.getUserMedia;
+  let openLate;
+  environment.navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { openLate = resolve; });
+  const tracksBefore = stoppedTracks;
+  const opening = element('record').listeners.click();
+  expire(15000);
+  await opening;
+  assert.equal(element('send').disabled, false);
+  assert.match(element('hint').textContent, /Opening the microphone took too long/);
+  openLate({getTracks: () => [{stop() { stoppedTracks++; }}]});
+  await flush();
+  assert.equal(stoppedTracks, tracksBefore + 1);
+  assert.equal(value('phase'), 'idle');
+  environment.navigator.mediaDevices.getUserMedia = normalMic;
+  console.log('PASS Unanswered microphone permission returns to typing and releases late tracks');
+
+  environment.fetch = normalFetch;
+  element('prompt').value = '';
+  transcription = {text: 'q'.repeat(1501)};
+  const recentChats = () => requests.filter(request => request.path === '/api/chat').length;
+  const chatsBefore = recentChats();
+  await element('record').listeners.click();
+  await element('record').listeners.click();
+  await flush();
+  assert.equal(element('prompt').value.length, 1501);
+  assert.match(element('hint').textContent, /Shorten it/);
+  assert.equal(recentChats(), chatsBefore);
+  element('chat-form').listeners.submit({preventDefault() {}});
+  await flush();
+  assert.equal(recentChats(), chatsBefore);
+  element('prompt').value = element('prompt').value.slice(1);
+  element('chat-form').listeners.submit({preventDefault() {}});
+  await flush();
+  assert.equal(recentChats(), chatsBefore + 1);
+  console.log('PASS Overlong transcripts remain editable and only submit after shortening');
+
+  const requestCount = requests.length;
+  await element('record').listeners.click();
+  sample(0, 22);
+  await element('record').listeners.click();
+  await flush();
+  assert.match(element('hint').textContent, /No speech detected/);
+  await element('record').listeners.click();
+  sample(0, 22);
+  expire(30000);
+  await flush();
+  assert.match(element('hint').textContent, /No speech detected/);
+  assert.equal(requests.length, requestCount);
+  console.log('PASS Monitored silence stays local on manual stop and the recording cap');
+
+  environment.window.AudioContext.prototype.resume = async () => { throw new Error('Audio monitor blocked'); };
+  transcription = {text: 'Can I still send?'};
+  await element('record').listeners.click();
+  await flush();
+  assert.match(element('hint').textContent, /Tap again to send/);
+  await element('record').listeners.click();
+  await flush();
+  assert.equal(recentChats(), chatsBefore + 2);
+  console.log('PASS Manual send still works without audio monitoring');
+
+  useDeferredTts = true;
+  const pendingSpeech = value("speak('Intro. Tail', 'en', document.createElement('div'), 'intro.wav', 'Tail')");
+  await flush();
+  value('speech.player.onended()');
+  await flush();
+  assert.equal(element('face')['data-state'], 'preparing');
+  expire(30000);
+  await pendingSpeech;
+  assert.equal(element('face')['data-state'], 'idle');
+  assert.equal(element('stop-audio').disabled, true);
+  console.log('PASS A stalled follow-up clip shows preparation then recovers');
+
+  value("config = null; setPhase('idle')");
+  environment.fetch = () => new Promise(() => {});
+  const connecting = value('loadStatus()');
+  expire(10000);
+  await connecting;
+  assert.equal(element('status').textContent, 'Disconnected');
+  environment.fetch = normalFetch;
+  element('status').children.at(-1).listeners.click();
+  await flush();
+  assert.equal(element('status').textContent, 'Voice rehearsal');
+  assert.equal(element('send').disabled, false);
+  console.log('PASS Unresponsive startup offers a successful reconnection');
+
+  await element('record').listeners.click();
+  capture.stop = () => { capture.state = 'inactive'; };
+  await element('record').listeners.click();
+  expire(5000);
+  assert.equal(element('send').disabled, false);
+  assert.equal(element('record').disabled, false);
+  assert.match(element('hint').textContent, /Recording failed/);
+  console.log('PASS Missing recorder stop event releases the microphone and controls');
+
+  useDeferredTts = false;
+  element('lang').value = 'en';
+  element('try-venue').listeners.click();
+  assert.equal(element('venue-note').hidden, false);
+  assert.equal(element('status').textContent, 'Venue demo');
+  assert.equal(element('retrieval').disabled, true);
+  assert.equal(element('try-name').textContent, 'Where is the exhibition?');
+  environment.fetch = async (path, options) => {
+    assert.equal(path, '/api/chat');
+    assert.equal(JSON.parse(options.body).venue_demo, true);
+    return {ok: true, json: async () => ({
+      reply: 'Turn left.', language: 'en', audio_url: null, simulated: true,
+      source_mode: 'venue_demo', directions: ['Reception', 'Turn left', 'First room'],
+    })};
+  };
+  await value("ask('Where is the exhibition?', 'en')");
+  const route = element('conversation').children.at(-1).children.at(-1);
+  assert.deepEqual(route.children.map(el => el.textContent), ['Reception', 'Turn left', 'First room']);
+  element('new-chat').listeners.click();
+  assert.equal(value('venueDemo'), false);
+  assert.equal(element('venue-note').hidden, true);
+  assert.equal(element('status').textContent, 'Voice rehearsal');
+  assert.equal(element('retrieval').disabled, false);
+  assert.equal(element('conversation').children.length, 1);
+  console.log('PASS Venue demo displays the route and New chat clears it');
+
+  environment.fetch = normalFetch;
+  config.speech_input.push('auto');
+  element('lang').value = 'auto';
+  element('lang').listeners.change();
+  transcription = {text: '3 + 5 = 8', detected_language: 'en'};
+  await element('record').listeners.click();
+  await element('record').listeners.click();
+  await flush();
+  const numericChat = requests.filter(r => r.path === '/api/chat').at(-1);
+  assert.equal(JSON.parse(numericChat.options.body).text, '3 + 5 = 8');
+  assert.equal(JSON.parse(numericChat.options.body).language, 'en');
+  console.log('PASS Auto keeps the spoken language when only digits and symbols are transcribed');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

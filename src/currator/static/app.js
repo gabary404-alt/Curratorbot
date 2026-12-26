@@ -4,6 +4,7 @@ const prompt = $('prompt');
 const hint = $('hint');
 const record = $('record');
 const language = $('lang');
+const devices = window.NshutiDevices;
 const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(12)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 const modes = {
@@ -17,8 +18,36 @@ let recording = null;
 let speech = null;
 const history = [];
 let lastSpeechLanguage = null;
+let venueDemo = false;
 const END_OF_TURN_MS = 900;
 const AUDIO_CHECK_MS = 50;
+const MAX_QUESTION_LENGTH = 1500;
+const backup = $('allow-pindo');
+const allowPindo = () => Boolean(config?.pindo_voice_available && backup.checked);
+const canSpeak = lang => config.speech_output.includes(lang) || (lang === 'rw' && allowPindo());
+
+async function withDeadline(run, duration, message, parentSignal) {
+  const controller = new AbortController();
+  let timer;
+  let abort;
+  const deadline = new Promise((_, reject) => {
+    const cancel = () => {
+      const error = new Error(message);
+      error.name = 'TimeoutError';
+      reject(error);
+      controller.abort();
+    };
+    timer = setTimeout(cancel, duration);
+    abort = cancel;
+    parentSignal?.addEventListener('abort', abort, {once: true});
+  });
+  try {
+    return await Promise.race([deadline, run(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', abort);
+  }
+}
 
 function bubble(text, kind = 'bot', lang) {
   const entry = document.createElement('div');
@@ -50,9 +79,13 @@ function setPhase(next, message) {
   phase = next;
   const idle = phase === 'idle';
   const active = phase === 'recording';
+  $('talk-label').textContent = active ? 'Tap to finish' : 'Tap to talk';
+  $('new-chat').disabled = !config || !idle;
+  $('try-venue').disabled = $('try-name').disabled = $('try-can').disabled = !config || !idle;
+  devices?.setBusy(!idle);
   $('send').disabled = !config || !idle;
   language.disabled = !idle;
-  $('retrieval').disabled = !idle || !config || config.mode === 'mock';
+  $('retrieval').disabled = venueDemo || !idle || !config || config.mode === 'mock';
   record.disabled = !active && (
     !idle || !config?.speech_input.includes(language.value) ||
     !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder
@@ -66,19 +99,31 @@ function setPhase(next, message) {
 function readyMessage() {
   if (!config) return 'Waiting for the server…';
   if (config.mode === 'mock') return 'Type a question to try the offline demonstration.';
-  if (!config.speech_input.includes(language.value)) return 'Type an English question during rehearsal.';
+  if (!config.speech_input.includes(language.value)) return language.value === 'auto' ?
+    'Choose a microphone language or type your question.' : 'Type an English question during rehearsal.';
   if (record.disabled) return 'Microphone unavailable. Use localhost or HTTPS, or type a question.';
   return 'Tap the microphone, speak, then pause for a reply.';
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, options);
-  const data = await response.json();
+async function jsonResponse(response) {
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('The server sent an unreadable response. Please try again.');
+  }
   if (!response.ok) {
-    const message = typeof data.detail === 'string' ? data.detail : 'Check your input and try again.';
+    const message = typeof data?.detail === 'string' ? data.detail : 'The request failed. Please try again.';
     throw new Error(message);
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('The server sent an unreadable response. Please try again.');
+  }
   return data;
+}
+
+async function api(path, options = {}) {
+  return jsonResponse(await fetch(path, options));
 }
 
 function post(path, body, signal) {
@@ -91,8 +136,20 @@ function post(path, body, signal) {
 }
 
 async function loadStatus() {
+  $('status').textContent = 'Connecting…';
+  hint.textContent = 'Connecting…';
   try {
-    config = await api('/api/status');
+    const status = await withDeadline(signal => api('/api/status', {signal}),
+      10000, 'Connecting took too long.');
+    if (!Object.hasOwn(modes, status.mode) || !Array.isArray(status.speech_input) ||
+        !Array.isArray(status.speech_output)) throw new Error('Unexpected status response.');
+    config = status;
+    backup.disabled = !config.pindo_voice_available;
+    devices?.connect(stopSpeech, config.speech_output.includes('rw') || config.pindo_voice_available ? () => {
+      const phrase = 'Muraho neza! Nitwa Nshuti.';
+      const entry = bubble(phrase, 'bot test-phrase', 'rw');
+      void speak(phrase, 'rw', entry);
+    } : null, () => canSpeak('rw'));
     if (!config.speech_input.includes('auto') && language.value === 'auto') language.value = 'rw';
     const [title, notice] = modes[config.mode];
     $('status').textContent = title;
@@ -101,7 +158,15 @@ async function loadStatus() {
     hint.textContent = readyMessage();
   } catch {
     $('status').textContent = 'Disconnected';
-    hint.textContent = 'Start the server and refresh this page.';
+    hint.textContent = 'Check the server connection and try again.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Retry connection';
+    retry.addEventListener('click', () => {
+      retry.remove();
+      void loadStatus();
+    });
+    $('status').append(retry);
   }
 }
 
@@ -135,7 +200,7 @@ function appendPlayButton(entry, label, play) {
 
 async function speak(text, lang, entry, audioUrl = null, remainder = '') {
   stopSpeech();
-  if (!config.speech_output.includes(lang)) return;
+  if (!canSpeak(lang)) return;
   const active = {controller: new AbortController(), player: null};
   speech = active;
   $('stop-audio').disabled = false;
@@ -152,9 +217,13 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '') {
   };
 
   try {
-    const generate = async part => (await post('/api/speech/synthesize', {
-      text: part, language: lang,
-    }, active.controller.signal)).audio_url;
+    const generate = async part => {
+      const result = await withDeadline(signal => post('/api/speech/synthesize', {
+        text: part, language: lang, allow_pindo_voice: allowPindo(),
+      }, signal), 30000, 'Voice took too long. Please try again.', active.controller.signal);
+      if (speech === active && result.provider === 'pindo') showBackupLabel(entry);
+      return result.audio_url;
+    };
     const nextPart = () => {
       const chars = Array.from(remainder);
       let end = Math.min(800, chars.length);
@@ -177,22 +246,44 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '') {
     while (speech === active) {
       if (!audioUrl) throw new Error('Nshuti’s voice is temporarily unavailable.');
       active.player = new Audio(audioUrl);
-      active.player.onplaying = started;
-      active.player.onerror = () => {
+      const player = active.player;
+      if (devices) {
+        await withDeadline(() => devices.route(player), 5000,
+          'Speaker connection timed out. Check Sound settings.', active.controller.signal);
         if (speech !== active) return;
+      }
+      player.onplaying = () => {
+        if (active.player === player) started();
+      };
+      let endClip;
+      let clipEnded = false;
+      const ended = new Promise(resolve => {
+        endClip = () => {
+          clipEnded = true;
+          resolve();
+        };
+      });
+      player.onended = endClip;
+      player.onerror = () => {
+        if (speech !== active || active.player !== player) return;
         appendPlayButton(entry, 'Try speech again', () => void speak(text, lang, entry));
         finish('The reply audio could not play.');
       };
-      await active.player.play();
+      await withDeadline(() => player.play(), 15000,
+        'Audio took too long to start. Please try again.', active.controller.signal);
       if (speech !== active) return;
-      if (!remainder) { active.player.onended = () => finish(); return; }
-      const ended = new Promise(resolve => {
-        active.player.onended = resolve;
-        active.controller.signal.addEventListener('abort', resolve, {once: true});
-      });
+      if (!remainder) {
+        if (clipEnded) finish();
+        else player.onended = () => finish();
+        return;
+      }
       const next = generate(nextPart()).catch(() => null);
+      active.controller.signal.addEventListener('abort', endClip, {once: true});
       await ended;
+      active.controller.signal.removeEventListener('abort', endClip);
       if (speech !== active) return;
+      setFace('preparing');
+      hint.textContent = 'Preparing my voice…';
       audioUrl = await next;
     }
   } catch (error) {
@@ -207,6 +298,14 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '') {
     appendPlayButton(entry, 'Try speech again', () => void speak(text, lang, entry));
     finish(error.message);
   }
+}
+
+function showBackupLabel(entry) {
+  if (entry.querySelector('.pindo-label')) return;
+  const notice = document.createElement('small');
+  notice.className = 'pindo-label';
+  notice.textContent = 'Pindo voice';
+  entry.append(notice);
 }
 
 function appendSources(sources) {
@@ -226,28 +325,36 @@ function appendSources(sources) {
   conversation.scrollTop = conversation.scrollHeight;
 }
 
-async function requestReply(body, onProgress) {
+async function requestReply(body, onProgress, signal) {
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Accept: 'application/x-ndjson'},
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok || !response.headers?.get('content-type')?.includes('application/x-ndjson')) {
-    const result = await response.json();
-    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Check your input and try again.');
-    return result;
+    return jsonResponse(response);
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  if (signal.aborted) cancel();
+  else signal.addEventListener('abort', cancel, {once: true});
   let pending = '';
   try {
-    while (true) {
+    while (!signal.aborted) {
       const {done, value} = await reader.read();
-      if (done) break;
+      if (done || signal.aborted) break;
       pending += value;
       let newline;
       while ((newline = pending.indexOf('\n')) !== -1) {
-        const event = JSON.parse(pending.slice(0, newline));
+        let event;
+        try {
+          event = JSON.parse(pending.slice(0, newline));
+        } catch {
+          throw new Error('The server sent an unreadable reply. Please try again.');
+        }
         pending = pending.slice(newline + 1);
+        if (!event || typeof event !== 'object') continue;
         if (event.error) throw new Error(event.error);
         if (event.reply) return event.reply;
         if (['thinking', 'researching', 'preparing'].includes(event.phase)) {
@@ -257,13 +364,15 @@ async function requestReply(body, onProgress) {
     }
     throw new Error('The reply was interrupted. Please try again.');
   } finally {
-    await reader.cancel().catch(() => {});
+    signal.removeEventListener('abort', cancel);
+    if (!signal.aborted) cancel();
     reader.releaseLock();
   }
 }
 
 async function ask(text, lang) {
   stopSpeech();
+  $('starters').hidden = true;
   bubble(text, 'user', lang === 'auto' ? undefined : lang);
   const progress = document.createElement('div');
   progress.className = 'message-progress';
@@ -283,18 +392,35 @@ async function ask(text, lang) {
     progress.textContent = 'Still working on your reply…';
   }, 10000);
   try {
-    const result = await requestReply({
+    const result = await withDeadline(signal => requestReply({
       text, language: lang, session_id: sessionId, retrieval: $('retrieval').value, history,
-      include_audio: config.speech_output.length > 0, segmented_audio: true,
-    }, updateProgress);
+      venue_demo: venueDemo,
+      include_audio: config.speech_output.length > 0 || allowPindo(), segmented_audio: true,
+      allow_pindo_voice: allowPindo(),
+    }, updateProgress, signal), 60000, 'The reply took too long. Please try again.');
+    if (typeof result?.reply !== 'string' || !result.reply.trim()) {
+      throw new Error('The server sent an unreadable reply. Please try again.');
+    }
     progress.remove();
-    if (config.mode === 'live' && !['live_unavailable', 'source_unavailable'].includes(result.source_mode)) {
+    if (config.mode === 'live' && !venueDemo &&
+        !['live_unavailable', 'source_unavailable', 'language_choice'].includes(result.source_mode)) {
       history.push({role: 'user', text}, {role: 'model', text: result.reply.slice(0, 1500)});
       if (history.length > 6) history.splice(0, 2);
     }
     const replyLang = result.language || lang;
     const response = bubble(result.reply, 'bot', replyLang);
-    if (result.simulated) {
+    if (result.voice_provider === 'pindo') showBackupLabel(response);
+    if (result.source_mode === 'venue_demo' && result.directions?.length) {
+      const path = document.createElement('div');
+      path.className = 'directions';
+      for (const step of result.directions) {
+        const label = document.createElement('span');
+        label.textContent = step;
+        path.append(label);
+      }
+      response.append(path);
+      conversation.scrollTop = conversation.scrollHeight;
+    } else if (result.simulated && !venueDemo) {
       const notice = document.createElement('small');
       notice.textContent = config.mode === 'rehearsal' ? 'Prepared rehearsal reply' : 'Simulated reply';
       response.append(notice);
@@ -314,10 +440,12 @@ async function ask(text, lang) {
       // Compatible with earlier servers during a rolling deployment.
       void speak(result.reply, replyLang, response);
     }
+    return true;
   } catch (error) {
     progress.remove();
     bubble('Could not answer. ' + error.message);
     setPhase('idle', 'Please try again.');
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -327,11 +455,62 @@ $('chat-form').addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if (!config || phase !== 'idle' || !text) return;
+  if (Array.from(text).length > MAX_QUESTION_LENGTH) {
+    hint.textContent = 'Shorten your question to 1,500 characters before sending.';
+    return;
+  }
   prompt.value = '';
-  void ask(text, language.value);
+  void ask(text, language.value).then(answered => {
+    if (!answered && !prompt.value) prompt.value = text;
+  });
 });
 
+function updateStarters() {
+  const english = language.value === 'en';
+  if (config) $('status').textContent = venueDemo ? 'Venue demo' : modes[config.mode][0];
+  $('try-venue').hidden = venueDemo;
+  $('venue-note').hidden = !venueDemo;
+  $('try-name').textContent = venueDemo ?
+    (english ? 'Where is the exhibition?' : 'Imurikagurisha ribera he?') :
+    (english ? 'What’s your name?' : 'Witwa nde?');
+  $('try-can').textContent = venueDemo ?
+    (english ? 'Who can help me?' : 'Ni nde wamfasha?') :
+    (english ? 'What can you do?' : 'Ukora iki?');
+  $('try-name').lang = $('try-can').lang = english ? 'en' : 'rw';
+}
+$('try-venue').addEventListener('click', () => {
+  if (!config || phase !== 'idle') return;
+  stopSpeech();
+  venueDemo = true;
+  updateStarters();
+  setPhase('idle', 'Ask for directions to the exhibition or ask for help.');
+});
+for (const id of ['try-name', 'try-can']) {
+  $(id).addEventListener('click', () => {
+    if (!prompt.value.trim()) prompt.value = $(id).textContent;
+    prompt.focus();
+  });
+}
+$('new-chat').addEventListener('click', () => {
+  if (!config || phase !== 'idle') return;
+  stopSpeech();
+  history.length = 0;
+  venueDemo = false;
+  updateStarters();
+  setPhase('idle');
+  lastSpeechLanguage = null;
+  conversation.replaceChildren();
+  prompt.value = '';
+  const english = language.value === 'en';
+  $('mood').textContent = english ? 'Hello!' : 'Muraho neza!';
+  $('mood').lang = english ? 'en' : 'rw';
+  bubble(english ? 'Hi! I’m Nshuti. What’s on your mind?' :
+    'Muraho! Nitwa Nshuti. Twaganira ku ki?', 'bot', $('mood').lang);
+  $('starters').hidden = false;
+  hint.textContent = readyMessage();
+});
 language.addEventListener('change', () => {
+  updateStarters();
   stopSpeech();
   setPhase('idle');
   hint.textContent = readyMessage();
@@ -346,9 +525,16 @@ function closeRecording(capture) {
 
 function finishTurn(capture) {
   if (recording !== capture || capture.recorder.state !== 'recording') return;
+  capture.discardSilence = Boolean(capture.stopMonitoring && capture.sampled && !capture.audioSignal);
   setPhase('transcribing', 'Finishing recording…');
   capture.stopMonitoring?.();
-  capture.recorder.stop();
+  clearTimeout(capture.timer);
+  capture.timer = setTimeout(() => capture.recorder.onerror(), 5000);
+  try {
+    capture.recorder.stop();
+  } catch {
+    capture.recorder.onerror();
+  }
 }
 
 function watchForPause(capture) {
@@ -372,6 +558,8 @@ function watchForPause(capture) {
       if (context.state !== 'running') return;
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((energy, value) => energy + value * value, 0) / samples.length);
+      capture.sampled = true;
+      capture.audioSignal ||= rms >= 0.002;
       const now = performance.now();
       const threshold = Math.max(0.012, floor * 2.5);
       if (rms >= threshold) {
@@ -391,7 +579,12 @@ function watchForPause(capture) {
       source.disconnect();
       void context.close().catch(() => {});
     };
-    void context.resume().catch(() => capture.stopMonitoring?.());
+    void context.resume().catch(() => {
+      capture.stopMonitoring?.();
+      if (recording === capture && phase === 'recording') {
+        hint.textContent = 'Recording… Tap again to send.';
+      }
+    });
     return true;
   } catch {
     if (context) void context.close().catch(() => {});
@@ -400,7 +593,13 @@ function watchForPause(capture) {
 }
 
 async function transcribe(capture) {
+  const silent = capture.discardSilence ||
+    (capture.stopMonitoring && capture.sampled && !capture.audioSignal);
   closeRecording(capture);
+  if (silent) {
+    setPhase('idle', 'No speech detected. Try recording again.');
+    return;
+  }
   const blob = new Blob(capture.chunks, {type: capture.recorder.mimeType});
   if (!blob.size) {
     setPhase('idle', 'No audio captured. Try recording again.');
@@ -416,20 +615,61 @@ async function transcribe(capture) {
   try {
     const speechQuery = '/api/speech/transcribe?language=' + capture.lang +
       (capture.lang === 'auto' && lastSpeechLanguage === 'rw' ? '&language_hint=rw' : '');
-    const result = await api(speechQuery, {
-      method: 'POST', body: form,
-    });
+    const result = await withDeadline(signal => api(speechQuery, {
+      method: 'POST', body: form, signal,
+    }), 60000, 'Speech recognition took too long. Please try again.');
     lastSpeechLanguage = result.detected_language || null;
     if (result.needs_confirmation) {
       const lang = result.detected_language === 'rw' || capture.lang === 'rw' ? 'rw' : 'en';
-      const message = lang === 'rw' ? 'Sinumvise neza. Wabivuga nanone?' :
+      const message = result.detected_language === 'other' ?
+        (lang === 'rw' ? "Wavuga mu Kinyarwanda cyangwa mu Cyongereza?" :
+          'Could you speak in Kinyarwanda or English?') :
+        lang === 'rw' ? 'Sinumvise neza. Wabivuga nanone?' :
         'I didn’t catch that clearly. Could you say it again?';
       const reply = bubble(message, 'bot', lang);
+      const draft = typeof result.text === 'string' ? result.text.trim() : '';
+      if (draft) {
+        const review = document.createElement('button');
+        review.type = 'button';
+        review.className = 'replay';
+        review.textContent = lang === 'rw' ? 'Reba ibyo numvise' : 'Review what I heard';
+        review.addEventListener('click', () => {
+          if (phase !== 'idle') return;
+          if (prompt.value.trim()) {
+            hint.textContent = 'Your draft is still here. Send or clear it before reviewing.';
+            return;
+          }
+          stopSpeech();
+          prompt.value = draft;
+          prompt.focus();
+          hint.textContent = 'Check names and numbers, then send when ready.';
+        });
+        reply.append(review);
+      }
       setPhase('idle', message);
       void speak(message, lang, reply);
       return;
     }
-    await ask(result.text, capture.lang);
+    const text = typeof result.text === 'string' ? result.text.trim() : '';
+    if (!text) {
+      setPhase('idle', 'No speech recognized. Try recording again.');
+      return;
+    }
+    if (Array.from(text).length > MAX_QUESTION_LENGTH) {
+      if (!prompt.value) {
+        prompt.value = text;
+        prompt.focus();
+      } else {
+        bubble(text, 'user', capture.lang === 'auto' ? undefined : capture.lang);
+      }
+      setPhase('idle', 'The transcript exceeds 1,500 characters. Shorten it or record again.');
+      return;
+    }
+    clearTimeout(timer);
+    // Symbols and digits alone lose the language that the recognizer heard.
+    const numericSpeech = capture.lang === 'auto' && !/\p{L}/u.test(text) &&
+      ['rw', 'en'].includes(result.detected_language);
+    await ask(text, numericSpeech ? result.detected_language : capture.lang);
   } catch (error) {
     bubble('Speech recognition: ' + error.message);
     setPhase('idle', 'Try the microphone again or type a question.');
@@ -449,9 +689,13 @@ record.addEventListener('click', async () => {
   stopSpeech();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {echoCancellation: true, noiseSuppression: true, channelCount: 1},
-    });
+    stream = await withDeadline(async signal => {
+      const opened = await navigator.mediaDevices.getUserMedia(devices?.captureOptions() || {
+        audio: {echoCancellation: true, noiseSuppression: true, channelCount: 1},
+      });
+      if (signal.aborted) opened.getTracks().forEach(track => track.stop());
+      return opened;
+    }, 15000, 'Opening the microphone took too long. Type a question or try again.');
     const formats = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
     const mimeType = formats.find(type => MediaRecorder.isTypeSupported(type));
     const recorder = new MediaRecorder(stream, mimeType ? {mimeType} : undefined);
@@ -464,6 +708,7 @@ record.addEventListener('click', async () => {
       if (recording === capture) void transcribe(capture);
     };
     recorder.onerror = () => {
+      if (recording !== capture) return;
       closeRecording(capture);
       setPhase('idle', 'Recording failed. Try the microphone again.');
     };
@@ -477,11 +722,13 @@ record.addEventListener('click', async () => {
   } catch (error) {
     if (recording && recording.stream === stream) closeRecording(recording);
     else stream?.getTracks().forEach(track => track.stop());
-    setPhase('idle', error.name === 'NotAllowedError' ?
+    const message = error.name === 'NotAllowedError' ?
       'Microphone permission was denied. Enable it for this page or type a question.' :
-      'Microphone unavailable. Check the device or type a question.');
+      'Microphone unavailable. Check the device or type a question.';
+    setPhase('idle', error.name === 'TimeoutError' ? error.message : message);
   }
 });
 
+updateStarters();
 setPhase('idle');
 void loadStatus();

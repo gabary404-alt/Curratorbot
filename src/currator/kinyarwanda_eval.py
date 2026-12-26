@@ -3,13 +3,14 @@
 import argparse
 import csv
 import getpass
-import mimetypes
 import re
 import time
 import unicodedata
 from pathlib import Path
 
 import httpx
+
+from .audio_types import recording_mime
 
 
 def words(text: str) -> list[str]:
@@ -52,7 +53,7 @@ def main() -> int:
                 with path.open("rb") as clip:
                     response = client.post(
                         "/api/speech/transcribe", params={"language": args.language},
-                        files={"audio": (path.name, clip, mimetypes.guess_type(path.name)[0] or "")},
+                        files={"audio": (path.name, clip, recording_mime(path))},
                     )
                 response.raise_for_status()
                 result = response.json()

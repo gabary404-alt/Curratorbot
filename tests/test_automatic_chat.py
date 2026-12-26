@@ -35,8 +35,10 @@ def test_auto_chat_uses_detected_language_and_fetches_only_when_requested(monkey
     monkeypatch.setattr(main, "look_up", lookup)
     with TestClient(main.app) as client:
         direct = client.post("/api/chat", json={"text": "Douze divisé par quatre ?", "language": "auto"})
-        assert direct.json()["language"] == "fr"
-        assert direct.json()["reply"] == "Trois chacun."
+        assert direct.json()["language"] == "rw"
+        assert direct.json()["source_mode"] == "language_choice"
+        assert "Ikinyarwanda" in direct.json()["reply"]
+        assert "Trois" not in direct.json()["reply"]
         assert not searches
         research = client.post("/api/chat", json={"text": "Mbwira ibya Kigali", "language": "auto"})
     assert searches == [("Kigali", "rw")]

@@ -41,6 +41,8 @@ class RobotBridge:
         self.port = None
         self.pending: dict[str, tuple[str, asyncio.Future]] = {}
         self.motion_uncertain = False
+        self._stop_generation = 0
+        self._partial_frame = False
 
     async def receive_serial(self):
         """Maintain one connection and trust only frames received from the controller."""
@@ -137,26 +139,47 @@ class RobotBridge:
             async with self._lock:
                 payload = self._command_payload(command)
                 action = payload["cmd"]
-                if self.port is None:
+                port = self.port
+                if port is None:
                     raise RuntimeError("USB controller disconnected")
                 if action != "stop" and (self.pending or self.motion_uncertain):
                     raise PermissionError("Wait for command confirmation or send Stop to reset")
                 if len(self.pending) >= 2:
                     raise PermissionError("Stop confirmation already pending")
+                generation = self._stop_generation
                 self.pending[command_id] = action, waiter
                 wire = (json.dumps({**payload, "id": command_id}) + "\n").encode()
-                if await asyncio.to_thread(self.port.write, wire) != len(wire):
+                if action == "stop" and self._partial_frame:
+                    # A bare newline could execute a Drive whose final LF was lost.
+                    # Make that unfinished record invalid before starting a new line.
+                    wire = b"!\n" + wire
+                self._partial_frame = True
+                # Cancelling to_thread does not stop an in-progress USB write. Keep
+                # the lock until the driver's bounded write really has finished.
+                write = asyncio.create_task(asyncio.to_thread(port.write, wire))
+                cancelled = False
+                while not write.done():
+                    try:
+                        await asyncio.shield(write)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                written = write.result()
+                self._partial_frame = written != len(wire)
+                if cancelled:
+                    raise asyncio.CancelledError
+                if self._partial_frame:
                     raise OSError("Incomplete serial write")
             accepted = await asyncio.wait_for(waiter, timeout=0.5)
-            if accepted is None:
+            if accepted is None or self.port is not port:
                 raise RuntimeError("USB controller disconnected before acknowledgement")
             if not accepted:
                 raise PermissionError("Controller rejected command")
             if action == "stop":
+                self._stop_generation += 1
                 self.motion_uncertain = False
             return payload
         except (RuntimeError, OSError, asyncio.CancelledError):
-            if action and command_id in self.pending:
+            if command_id in self.pending and generation == self._stop_generation:
                 self.motion_uncertain = True
             raise
         finally:

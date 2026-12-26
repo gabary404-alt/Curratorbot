@@ -1,42 +1,157 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#101725" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#081321">
   <title>Nshuti · Currator Bot</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main class="shell">
     <header>
-      <div class="logo" aria-hidden="true">◉</div>
+      <div class="brand" aria-hidden="true">
+        <svg viewBox="0 0 40 40"><rect x="4" y="8" width="32" height="25" rx="10" fill="none" stroke="currentColor" stroke-width="3"/><path d="M14 18v5m12-5v5" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>
+      </div>
       <div><h1>Nshuti</h1><p>Currator Bot</p></div>
-      <span id="status" class="status">Connecting…</span>
+      <span id="status" role="status" class="status">Connecting…</span>
+      <button id="sound-open" type="button" aria-label="Sound settings" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h2m4 0h10"/><circle cx="12" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></svg>
+        <span id="sound-summary">Sound settings</span>
+      </button>
     </header>
-    <section class="stage" aria-label="Robot display">
-      <div class="face" id="face" data-state="idle"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>
-      <p id="activity" class="activity" role="status"></p>
-      <p class="caption" id="mood">Muraho neza!</p>
-      <p id="mode-warning" class="mode-warning"></p>
-    </section>
-    <div class="toolbar">
-      <label for="lang">Language</label>
-      <select id="lang"><option value="auto">Auto detect</option><option value="rw">Kinyarwanda</option><option value="en">English</option></select>
-      <label for="retrieval">Sources</label>
-      <select id="retrieval"><option value="auto">Auto</option><option value="on">Research</option><option value="off">Chat only</option></select>
+    <div class="workspace">
+      <section class="stage" aria-label="Nshuti voice controls">
+        <div class="face" id="face" data-state="idle">
+          <div class="orbit"></div>
+          <svg class="portrait" aria-hidden="true" viewBox="0 0 500 376" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="shell" cx=".31" cy=".16" r=".88">
+      <stop stop-color="#fff"/><stop offset=".38" stop-color="#edf6ff"/>
+      <stop offset=".74" stop-color="#afc8d9"/><stop offset=".9" stop-color="#7591ae"/><stop offset="1" stop-color="#364e70"/>
+    </radialGradient>
+    <linearGradient id="gasket" x2=".18" y2="1">
+      <stop stop-color="#788ca6"/><stop offset=".2" stop-color="#203655"/><stop offset=".76" stop-color="#0b192c"/><stop offset="1" stop-color="#defbff"/>
+    </linearGradient>
+    <radialGradient id="glass" cx=".26" cy=".08" r=".95">
+      <stop stop-color="#304b64"/><stop offset=".46" stop-color="#0c2035"/><stop offset=".85" stop-color="#020c1c"/><stop offset="1" stop-color="#11344b"/>
+    </radialGradient>
+    <linearGradient id="sheen" x1=".4" y1="0" x2=".55" y2="1">
+      <stop stop-color="#d4f7ff" stop-opacity=".29"/><stop offset="1" stop-color="#b6eeff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="metal">
+      <stop stop-color="#174469"/><stop offset=".19" stop-color="#abcde5"/><stop offset=".35" stop-color="#edfaff"/><stop offset=".56" stop-color="#617fa2"/><stop offset="1" stop-color="#092233"/>
+    </linearGradient>
+    <linearGradient id="led" x2="0" y2="1">
+      <stop stop-color="#edffff"/><stop offset=".4" stop-color="#82fff9"/><stop offset="1" stop-color="#23c7fb"/>
+    </linearGradient>
+    <filter id="bloom" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="6"/></filter>
+    <g id="ear">
+      <rect x="65" y="121" width="54" height="109" rx="26" fill="url(#metal)" stroke="#213c58" stroke-width="3"/>
+      <rect x="57" y="134" width="34" height="81" rx="17" fill="url(#shell)"/>
+      <rect x="67" y="145" width="16" height="60" rx="8" fill="#24405b"/>
+      <path d="M74 155v40" stroke="#53f8ff" stroke-width="5" stroke-linecap="round"/>
+    </g>
+    <path id="visor" d="M250 78C140 78 106 94 106 178C106 253 148 273 250 273S394 253 394 178C394 94 360 78 250 78Z"/>
+    <g id="eye">
+      <rect x="-17" y="-30" width="34" height="60" rx="17" fill="#20cfff" filter="url(#bloom)"/>
+      <rect x="-14" y="-28" width="28" height="56" rx="14" fill="url(#led)"/>
+      <ellipse cx="-3" cy="-17" rx="7" ry="6" fill="white" opacity=".9"/>
+    </g>
+  </defs>
+  <ellipse cx="250" cy="354" rx="147" ry="13" fill="#020814" opacity=".77" filter="url(#bloom)"/>
+  <path d="M137 337 Q158 282 250 284 Q342 282 363 337 Q362 356 250 356 Q138 356 137 337" fill="url(#shell)" stroke="#7398b0" stroke-width="2"/>
+  <ellipse cx="250" cy="304" rx="71" ry="16" fill="#112a42"/>
+  <path d="M193 260h114v44q-57 26-114 0z" fill="url(#metal)"/>
+  <path d="M194 298q56 21 112 0" fill="none" stroke="#04223d" stroke-width="6"/>
+  <ellipse cx="250" cy="334" rx="20" ry="6" fill="#143852"/>
+  <path d="M238 334h24" stroke="#6affed" stroke-linecap="round" stroke-width="4"/>
+  <g class="head">
+    <use href="#ear"/><use href="#ear" transform="translate(500) scale(-1 1)"/>
+    <path d="M250 24C125 24 76 66 76 167C76 256 115 298 250 298S424 256 424 167C424 66 375 24 250 24Z" fill="url(#shell)" stroke="#a3c9e3" stroke-width="2"/>
+    <path d="M105 97C145 15 340 19 390 94" fill="none" stroke="#fff" stroke-opacity=".66" stroke-width="5" stroke-linecap="round"/>
+    <ellipse cx="250" cy="54" rx="14" ry="7" fill="#6e859e" stroke="#fbffff" stroke-width="2"/>
+    <circle cx="250" cy="54" r="4.7" fill="#0b233a"/><circle cx="249" cy="53" r="2.4" fill="#7bfaff"/>
+    <use href="#visor" stroke="url(#gasket)" stroke-width="15"/>
+    <use href="#visor" fill="url(#glass)" stroke="#050f20" stroke-width="3"/>
+    <path d="M120 147Q128 84 245 85Q359 83 379 136Q246 101 120 167Z" fill="url(#sheen)"/>
+    <g class="eyes">
+      <use href="#eye" x="182" y="166"/><use href="#eye" x="318" y="166"/>
+    </g>
+    <g class="smile" fill="none" stroke-linecap="round">
+      <path d="M226 216Q250 241 274 216" stroke="#31e2ff" stroke-width="13" filter="url(#bloom)"/>
+      <path d="M226 216Q250 241 274 216" stroke="#97fff4" stroke-width="7"/>
+    </g>
+    <g class="meter" fill="#86fff4">
+      <rect x="216" y="213" width="7" height="15" rx="3.5"/><rect x="231" y="207" width="7" height="27" rx="3.5"/>
+      <rect x="246" y="202" width="8" height="37" rx="4"/><rect x="262" y="207" width="7" height="27" rx="3.5"/>
+      <rect x="277" y="213" width="7" height="15" rx="3.5"/>
+    </g>
+  </g>
+</svg>
+        </div>
+        <div class="expression">
+          <p id="activity" role="status"></p>
+          <p id="mood" lang="rw">Muraho neza!</p>
+        </div>
+        <div class="voice-controls">
+          <button type="button" id="record" aria-label="Record spoken question" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3"/></svg>
+            <span id="talk-label">Tap to talk</span>
+          </button>
+          <button id="stop-audio" type="button" disabled aria-label="Stop speech" title="Stop speech">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+            <span>Stop</span>
+          </button>
+        </div>
+        <p id="hint" role="status">Connecting…</p>
+      </section>
+      <section class="chat" aria-label="Conversation with Nshuti">
+        <div class="chat-title">
+          <h2>Conversation</h2>
+          <button id="new-chat" type="button" title="Clear this conversation" disabled>New chat</button>
+        </div>
+        <div class="toolbar">
+          <label for="lang">Language</label>
+          <select id="lang"><option value="auto">Auto detect</option><option value="rw">Kinyarwanda</option><option value="en">English</option></select>
+          <label for="retrieval">Sources</label>
+          <select id="retrieval"><option value="auto">Auto</option><option value="on">Research</option><option value="off">Chat only</option></select>
+        </div>
+        <p id="mode-warning"></p>
+        <p id="venue-note" hidden>Fictional venue · Prepared replies · New chat to exit</p>
+        <div id="conversation" role="log" aria-live="polite" aria-label="Conversation">
+          <div class="bubble bot" lang="rw">Muraho! Nitwa Nshuti. Twaganira ku ki?</div>
+        </div>
+        <div class="starters" id="starters" aria-label="Try a question">
+          <button id="try-name" type="button" lang="rw">Witwa nde?</button>
+          <button id="try-can" type="button" lang="rw">Ukora iki?</button>
+          <button id="try-venue" type="button">Venue demo</button>
+        </div>
+        <form id="chat-form">
+          <input id="prompt" maxlength="1500" placeholder="Andika ikibazo… / Ask a question" aria-label="Question" autocomplete="off" required>
+          <button id="send" type="submit" aria-label="Send" title="Send" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Zm3 8h14"/></svg>
+          </button>
+        </form>
+      </section>
     </div>
-    <section class="conversation" id="conversation" role="log" aria-live="polite" aria-label="Conversation">
-      <div class="bubble bot">Hey, I’m here. What’s on your mind?</div>
-    </section>
-    <form id="chat-form" class="compose">
-      <button type="button" id="record" class="record" aria-label="Record spoken question" aria-pressed="false" title="Tap to record" disabled>🎙</button>
-      <input id="prompt" maxlength="1500" placeholder="Andika ikibazo cyawe… / Ask a question" aria-label="Question" required />
-      <button id="send" type="submit" disabled>Send</button>
-    </form>
-    <div class="bottom"><span id="hint" role="status">Connecting…</span><button type="button" id="stop-audio" disabled>Stop speech</button></div>
-    <p class="privacy">Voice mode sends recordings to speech providers for transcription.</p>
+    <p class="privacy">Online voice recognition sends your recording to speech providers. Use New chat between visitors.</p>
   </main>
+  <dialog id="sound-panel" aria-labelledby="sound-title">
+    <form method="dialog"><h2 id="sound-title">Sound settings</h2><button aria-label="Close sound settings">×</button></form>
+    <p>Speak into your computer. Choose the USB or Bluetooth speaker in the robot for replies.</p>
+    <button id="sound-access" type="button">Show device names</button>
+    <label for="mic-input">Microphone</label>
+    <select id="mic-input"><option value="">System microphone</option></select>
+    <label for="speaker-output">Reply speaker</label>
+    <select id="speaker-output"><option value="">System speaker</option></select>
+    <button id="sound-choose" type="button" hidden>Choose another speaker</button>
+    <label class="backup"><input type="checkbox" id="allow-pindo"> Use Pindo if Gemini voice is unavailable</label>
+    <p class="note">For Kinyarwanda only. Pindo receives the reply text and speaks in a different voice.</p>
+    <p id="device-status" role="status"></p>
+    <button type="button" id="sound-test" disabled>Test speaker in Kinyarwanda</button>
+  </dialog>
+  <script src="/static/devices.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -28,7 +28,7 @@ def test_rehearsal_bilingual_prepared_replies(rehearsal):
         assert "Nshuti" in reply["reply"]
 
 
-def test_rehearsal_transcribes_without_a_voice_key(rehearsal):
+def test_rehearsal_transcribes_without_a_voice_key(rehearsal, wav_clip):
 
     def handler(request):
         if request.url.path == "/ai/stt/rw/public":
@@ -39,7 +39,7 @@ def test_rehearsal_transcribes_without_a_voice_key(rehearsal):
     original_client = main.app.state.client
     main.app.state.client = provider_client
     try:
-        upload = {"audio": ("question.webm", b"clip", "audio/webm;codecs=opus")}
+        upload = {"audio": ("question.wav", wav_clip, "audio/wav")}
         transcription = rehearsal.post("/api/speech/transcribe?language=rw", files=upload)
         assert transcription.status_code == 200
         reply = rehearsal.post("/api/chat", json={"text": transcription.json()["text"]}).json()
@@ -50,17 +50,17 @@ def test_rehearsal_transcribes_without_a_voice_key(rehearsal):
         rehearsal.portal.call(provider_client.aclose)
 
 
-def test_local_english_engine_is_exposed_and_used(rehearsal):
+def test_local_english_engine_is_exposed_and_used(rehearsal, wav_clip):
     class LocalTestEngine:
         async def transcribe(self, raw):
-            assert raw == b"English audio"
+            assert raw == wav_clip
             return "what is your name"
 
     main.app.state.english = LocalTestEngine()
     assert rehearsal.get("/api/status").json()["speech_input"] == ["rw", "en"]
     response = rehearsal.post(
         "/api/speech/transcribe?language=en",
-        files={"audio": ("question.wav", b"English audio", "audio/wav")},
+        files={"audio": ("question.wav", wav_clip, "audio/wav")},
     )
     assert response.json()["text"] == "what is your name"
 

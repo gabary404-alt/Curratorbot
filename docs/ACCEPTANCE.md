@@ -2,9 +2,9 @@
 
 ## First laptop rehearsal
 
-1. Start rehearsal mode. Use the console at localhost and confirm the speaker works.
-2. Ask **“Muraho! Witwa nde?”** in Kinyarwanda. Check the transcript, prepared reply, and Pindo audio. Repeat with **“Ukora iki?”** and **“Urakoze.”**
-3. Switch to English. Ask **“What’s your name?”** using the microphone if Vosk is configured. Check that the reply plays through the browser’s English voice.
+1. Start rehearsal mode on localhost. Check the status and speaker. Prepared text works without a Gemini key. Spoken output needs an authorized Gemini key.
+2. Ask **“Muraho! Witwa nde?”** in Kinyarwanda. Check the Pindo transcript, prepared reply and shared Nshuti voice. Repeat with **“Ukora iki?”** and **“Urakoze.”**
+3. Switch to English. Ask **“What’s your name?”** using the microphone if Vosk is configured. Check that the same Nshuti voice plays in English.
 4. Interrupt a spoken reply with **Stop speech**, record a second question, and switch languages. If autoplay is blocked, use **Play reply**.
 5. Run `python -m currator.smoke` on the event network and write down provider failures and timing. The generated clip checks connectivity. The three-speaker test below checks recognition quality.
 6. Run `python -m currator.simulate` before wiring the hardware. It covers clear and blocked paths, bumper and E-stop states, old and missing telemetry, and the stop command.

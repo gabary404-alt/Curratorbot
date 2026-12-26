@@ -59,7 +59,16 @@ async def generate(client: httpx.AsyncClient, url: str, *, body: dict, key: str,
             for model, alternate in zip(FLASH_LITE_MODELS, reversed(FLASH_LITE_MODELS)):
                 if url.endswith(f"/{model}:generateContent"):
                     if "tools" not in body:
-                        return await interaction_retry(client, body, key, timeout)
+                        try:
+                            return await interaction_retry(client, body, key, timeout)
+                        except httpx.HTTPStatusError as fallback:
+                            code = fallback.response.status_code
+                            if code not in {400, 401, 403, 404}:
+                                raise
+                            logger.warning("Gemini %s fallback status=%d", operation, code)
+                            # Access to an alternate model says nothing about the
+                            # primary key. Keep the original transient diagnostic.
+                            raise exc from fallback
                     url = url.removesuffix(f"{model}:generateContent") + f"{alternate}:generateContent"
                     logger.info("Gemini %s retry model=%s", operation, alternate)
                     break

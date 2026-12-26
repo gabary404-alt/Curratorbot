@@ -12,7 +12,6 @@ import httpx
 
 from .models import Source
 
-
 LOOKUP_TIMEOUT = 5.0
 
 
@@ -118,7 +117,41 @@ def needs_current_info(text: str) -> bool:
         "uyu munsi", "ubu", "amakuru mashya", "ikirere", "perezida",
         "minisitiri w'intebe", "minisitiri w’intebe", "ikiguzi",
     )
-    return matches_phrase(text, triggers)
+    if not matches_phrase(text, triggers):
+        return False
+
+    normalized = text.casefold().strip()
+    number = r"\d+(?:[.,]\d+)*"
+    operation = r"[+*/×÷−-]|plus|minus|times|divided by"
+    expression = rf"(?:what is\s+|calculate\s+)?{number}\s*(?:{operation})\s*{number}[?!.]*"
+    if re.fullmatch(expression, normalized):
+        return False
+    if (re.search(r"\b(?:was|were|served)\b", normalized)
+            and re.search(r"\b(?:19|20)\d\d\b", normalized)
+            and not matches_phrase(normalized, ("now", "today", "current", "latest", "news"))):
+        return False
+    if not matches_phrase(normalized, ("price", "ikiguzi")):
+        return True
+    if matches_phrase(normalized, (
+        "current", "latest", "today", "tomorrow", "now", "this week", "ubu", "uyu munsi",
+    )):
+        return True
+
+    # A supplied price and quantity can be enough to solve a word problem locally.
+    money = rf"(?:{number}\s*(?:rwf|frw|usd|francs?|dollars?)\b|[$€£]\s*{number})"
+    given_price = re.search(
+        rf"\b(?:costs?|price is|ikiguzi ni)\s+(?:[$€£]\s*)?{number}"
+        rf"|\bprice of .{{1,65}}?\bis\s+{number}|{number}\s+(?:each|apiece)\b"
+        rf"|\b(?:is|at|ni|price of)\s+{money}|{money}\s+(?:each|apiece)\b",
+        normalized,
+    )
+    arithmetic = matches_phrase(normalized, (
+        "if", "suppose", "each", "apiece", "total", "how much", "discount", "calculate",
+        "niba", "buri",
+    ))
+    return not (given_price and arithmetic or re.search(
+        rf"{number}\s*(?:[+*×÷]|plus|times|divided by)\s*{number}", normalized,
+    ))
 
 
 async def news_lookup(query: str, client: httpx.AsyncClient):
@@ -132,6 +165,8 @@ async def news_lookup(query: str, client: httpx.AsyncClient):
     )
     keywords = list(dict.fromkeys(word for word in terms if len(word) > 1 and word not in ignored))
     search = " ".join(f'"{word}"' for word in keywords[:5]) or "Rwanda"
+    now = datetime.now(timezone.utc)
+    oldest = now - timedelta(days=7)
 
     async def fetch():
         response = await client.get(
@@ -140,19 +175,28 @@ async def news_lookup(query: str, client: httpx.AsyncClient):
                     "timespan": "7d", "maxrecords": 4, "sort": "hybridrel"},
         )
         response.raise_for_status()
+        payload = response.json()
+        articles = payload.get("articles") if isinstance(payload, dict) else None
+        if not isinstance(articles, list):
+            return "", []
         evidence, sources = [], []
-        for article in response.json().get("articles", [])[:4]:
-            title, url = article.get("title"), article.get("url")
-            if not isinstance(title, str) or not isinstance(url, str):
+        seen_urls = set()
+        for article in articles[:4]:
+            if not isinstance(article, dict):
                 continue
-            parsed = urlsplit(url)
-            if not title.strip() or parsed.scheme != "https" or not parsed.hostname or url in {
-                source.url for source in sources
-            }:
+            title, url, seen = article.get("title"), article.get("url"), article.get("seendate")
+            if (not isinstance(title, str) or not title.strip() or not isinstance(url, str)
+                    or url in seen_urls or not isinstance(seen, str) or len(seen) != 16):
                 continue
-            seen = article.get("seendate", "")
-            date = seen[:8] if isinstance(seen, str) else ""
-            evidence.append(f"Headline indexed {date}: {title[:220]}")
+            try:
+                parsed = urlsplit(url)
+                indexed = datetime.strptime(seen, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if parsed.scheme != "https" or not parsed.hostname or not oldest <= indexed <= now:
+                continue
+            seen_urls.add(url)
+            evidence.append(f"Headline indexed {seen[:8]}: {title[:220]}")
             sources.append(Source(label=f"{parsed.hostname}: {title[:140]}", url=url))
         return "\n".join(evidence), sources
 
@@ -172,23 +216,29 @@ async def news_lookup(query: str, client: httpx.AsyncClient):
         except ElementTree.ParseError:
             return "", []
         evidence, sources = [], []
-        now = datetime.now(timezone.utc)
+        seen_urls = set()
         for item in root.findall("./channel/item")[:70]:
             url = item.findtext("link", "")
             title = item.findtext("title", "").strip()
-            link = urlsplit(url)
+            if not title or url in seen_urls:
+                continue
+            try:
+                link = urlsplit(url)
+            except ValueError:
+                continue
             title_words = set(re.findall(r"[^\W_]+", title.casefold()))
-            if (not title or link.scheme != "https" or link.hostname not in allowed_hosts
+            if (link.scheme != "https" or link.hostname not in allowed_hosts
                     or any(term not in title_words for term in required_terms)):
                 continue
-            date = item.findtext("pubDate", "")[:40]
+            date = item.findtext("pubDate", "")
             try:
                 published = parsedate_to_datetime(date)
             except (ValueError, OverflowError):
                 continue
-            if published.tzinfo is None or not now - timedelta(days=7) <= published <= now:
+            if published.tzinfo is None or not oldest <= published <= now:
                 continue
-            evidence.append(f"Headline published {date}: {title[:220]}")
+            seen_urls.add(url)
+            evidence.append(f"Headline published {date[:40]}: {title[:220]}")
             sources.append(Source(label=title[:160], url=url))
             if len(sources) == 4:
                 break

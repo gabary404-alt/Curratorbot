@@ -10,6 +10,12 @@ from pathlib import Path
 from .speech import UpstreamFailure
 
 SAMPLE_RATE = 16000
+# The browser records up to 30 seconds. Allow a second for capture and codec timing.
+MAX_RECORDING_SECONDS = 31
+
+
+class RecordingTooLong(ValueError):
+    """The recording exceeds the local recognizer's duration limit."""
 
 
 class LocalEnglishSpeech:
@@ -40,7 +46,9 @@ class LocalEnglishSpeech:
                 [
                     self.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                     "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0",
-                    "-t", "16", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
+                    # Decode past the limit to distinguish an oversized clip from a valid one.
+                    "-t", str(MAX_RECORDING_SECONDS + 1),
+                    "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
                 ],
                 input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8,
                 check=True,
@@ -49,6 +57,8 @@ class LocalEnglishSpeech:
             return ""
         except (OSError, subprocess.TimeoutExpired) as error:
             raise UpstreamFailure("Local English audio conversion unavailable") from error
+        if len(result.stdout) > MAX_RECORDING_SECONDS * SAMPLE_RATE * 2:
+            raise RecordingTooLong(f"English recording exceeds {MAX_RECORDING_SECONDS} seconds")
         if not result.stdout:
             return ""
 

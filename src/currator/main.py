@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
+from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
@@ -17,20 +19,23 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
+from .audio import valid_recording
 from .brain import GeminiBrain, mock_reply
 from .config import HOSTED, Settings
-from .english import LocalEnglishSpeech
+from .english import LocalEnglishSpeech, RecordingTooLong
 from .knowledge import definition_during_outage, look_up, needs_current_info, needs_wikipedia, news_lookup
 from .models import (ChatRequest, ChatResponse, Language, RobotCommand, RobotResult, Source,
                      SensorTelemetry, TranscriptionResponse)
-from .rehearsal import FIXED_VOICE_REPLIES, quick_reply, rehearsal_reply
+from .rehearsal import FIXED_VOICE_REPLIES, quick_reply, rehearsal_reply, venue_reply
 from .robot import RobotBridge
 from .speech import (
-    PindoSpeech, UpstreamFailure, currator_voice, transcribe_automatic, transcribe_english_gemini,
+    PindoSpeech, UpstreamFailure, currator_voice, transcribe_automatic,
+    transcribe_english_gemini, transcribe_rw,
 )
 
 settings = Settings()
 settings.validate()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -39,12 +44,17 @@ async def lifespan(app: FastAPI):
         app.state.client = client
         app.state.robot = RobotBridge(settings)
         app.state.sessions = {}
+        app.state.session_locks = WeakValueDictionary()
         app.state.greeting_audio = {}
-        app.state.english = (
-            await asyncio.to_thread(LocalEnglishSpeech, settings.vosk_model_path)
-            if settings.vosk_model_path and settings.mode != "mock"
-            else None
-        )
+        app.state.greeting_locks = {}
+        app.state.english = None
+        if settings.vosk_model_path and settings.mode != "mock":
+            try:
+                app.state.english = await asyncio.to_thread(
+                    LocalEnglishSpeech, settings.vosk_model_path,
+                )
+            except (RuntimeError, OSError, ImportError):
+                logger.warning("Offline English unavailable. Check Vosk model and FFmpeg setup.")
         receiver = (
             asyncio.create_task(app.state.robot.receive_serial())
             if settings.robot_transport == "serial" else None
@@ -57,9 +67,15 @@ async def lifespan(app: FastAPI):
                 await asyncio.gather(receiver, return_exceptions=True)
 
 
-def require_demo_access(credentials: HTTPBasicCredentials | None = Depends(HTTPBasic(auto_error=False))):
-    if not HOSTED or settings.mode != "live":
+def require_demo_access(
+    credentials: HTTPBasicCredentials | None = Depends(HTTPBasic(auto_error=False)),
+):
+    if not HOSTED or settings.mode == "mock":
         return
+    if settings.mode == "rehearsal" and not (settings.gemini_api_key or settings.pindo_token):
+        return
+    if len(settings.demo_password.strip()) < 16:
+        raise HTTPException(status_code=503, detail="Hosted demo password is not configured")
     if credentials is None or not secrets.compare_digest(
         credentials.password.encode(), settings.demo_password.encode()
     ):
@@ -87,6 +103,8 @@ async def status():
         "name": "Nshuti", "project": "Currator Bot", "mode": settings.mode, "languages": ["rw", "en"],
         "voice_live": settings.mode != "mock",
         "speech_input": speech_input_languages(),
+        "offline_english": app.state.english is not None,
+        "pindo_voice_available": settings.mode != "mock",
         "speech_output": ["rw", "en"] if settings.mode != "mock" and settings.gemini_api_key else [],
         "motion_enabled": settings.enable_motion, "hosted": HOSTED,
         "robot_transport": settings.robot_transport,
@@ -110,6 +128,10 @@ async def chat(request: ChatRequest, accept: str = Header(default="")):
                 messages.put_nowait({"reply": reply.model_dump()})
             except HTTPException as exc:
                 messages.put_nowait({"error": exc.detail})
+            except Exception as exc:
+                # Response headers may have already been sent.
+                logger.error("Streaming chat failed (%s)", type(exc).__name__)
+                messages.put_nowait({"error": "Could not finish the reply. Please try again."})
             finally:
                 messages.put_nowait(None)
 
@@ -126,24 +148,45 @@ async def chat(request: ChatRequest, accept: str = Header(default="")):
                              headers={"Cache-Control": "no-store"})
 
 
+async def voice_for_reply(text: str) -> str:
+    if text not in FIXED_VOICE_REPLIES:
+        return await currator_voice(text, settings, app.state.client)
+    # Only a finite list of public phrases is shared between visitors.
+    async with app.state.greeting_locks.setdefault(text, asyncio.Lock()):
+        if text in app.state.greeting_audio:
+            return app.state.greeting_audio[text]
+        audio = await currator_voice(text, settings, app.state.client)
+        if audio and len(audio) <= 500_000:
+            app.state.greeting_audio[text] = audio
+        return audio
+
+
+async def render_voice(text: str, language: str, allow_pindo: bool) -> tuple[str, str]:
+    if language == "rw" and allow_pindo:
+        if settings.gemini_api_key:
+            try:
+                return await asyncio.wait_for(voice_for_reply(text), 7), "currator"
+            except (TimeoutError, UpstreamFailure):
+                pass
+        return await PindoSpeech(settings, app.state.client).voice(text), "pindo"
+    return await voice_for_reply(text), "currator"
+
+
 async def prepare_chat(request: ChatRequest, progress=None):
     started = time.monotonic()
     budget = request.latency_budget_ms / 1000 if request.latency_budget_ms else None
     try:
         reply = await asyncio.wait_for(
-            answer_chat(request, progress), timeout=min(11, budget) if budget else None,
+            answer_chat(request, progress), timeout=min(11, budget) if budget else 45,
         )
     except TimeoutError as exc:
         raise HTTPException(
             status_code=504,
             detail="This question took too long. Try a shorter question or ask again.",
         ) from exc
-    if (not request.include_audio or not settings.gemini_api_key
+    if (not request.include_audio
+            or not (settings.gemini_api_key or request.allow_pindo_voice and reply.language == "rw")
             or settings.mode == "mock" or reply.language not in {"rw", "en"}):
-        return reply
-    cacheable = reply.reply in FIXED_VOICE_REPLIES
-    if cacheable and reply.reply in app.state.greeting_audio:
-        reply.audio_url = app.state.greeting_audio[reply.reply]
         return reply
     if progress is not None:
         progress("preparing")
@@ -152,26 +195,55 @@ async def prepare_chat(request: ChatRequest, progress=None):
         remaining = min(4.5, budget - (time.monotonic() - started)) if budget else 12
         if remaining <= 0:
             raise TimeoutError
-        spoken = reply.reply[:800]
+        spoken = reply.reply
         if request.segmented_audio and len(reply.reply) > 320:
             # Begin a long explanation at a natural pause while the browser queues the rest.
             head = reply.reply[:320]
             boundary = next((i + 1 for i, c in enumerate(head) if i >= 40 and c in ".?!"
                              and reply.reply[i + 1].isspace()), 0)
             spoken = head[:boundary or max(head.rfind(" "), 0) or len(head)]
-        reply.audio_url = await asyncio.wait_for(
-            currator_voice(spoken, settings, app.state.client), timeout=remaining,
+        reply.audio_url, reply.voice_provider = await asyncio.wait_for(
+            render_voice(spoken, reply.language, request.allow_pindo_voice), timeout=remaining,
         )
         if request.segmented_audio:
             reply.remaining_speech = reply.reply[len(spoken):].lstrip()
-        if cacheable and reply.audio_url and len(reply.audio_url) <= 500_000:
-            app.state.greeting_audio[reply.reply] = reply.audio_url
     except (TimeoutError, UpstreamFailure):
         reply.audio_error = "Voice is taking longer than usual. Tap Play reply to try again."
     return reply
 
 
 async def answer_chat(request: ChatRequest, progress=None):
+    # Do not send fictional venue facts to search or retain them in live chat history.
+    if request.venue_demo:
+        reply, language, directions = venue_reply(request.text, request.language)
+        return ChatResponse(
+            reply=reply, language=language, directions=directions,
+            source_mode="venue_demo", simulated=True,
+        )
+    # Browser history is client-owned. Local API callers opt in with an explicit ID.
+    session = request.session_id
+    if HOSTED or request.history is not None or not session or settings.mode != "live":
+        history = [turn.model_dump() for turn in request.history or ()]
+        return await _answer(request, history, progress)
+
+    # Hold the lock through the history read, generation and commit. Weak entries
+    # disappear with the last waiter independently of history eviction.
+    async with app.state.session_locks.setdefault(session, asyncio.Lock()):
+        sessions = app.state.sessions
+        history = sessions.get(session, [])
+        result = await _answer(request, history, progress)
+        if result.source_mode not in {"source_unavailable", "live_unavailable", "language_choice"}:
+            sessions.pop(session, None)
+            sessions[session] = (history + [
+                {"role": "user", "text": request.text},
+                {"role": "model", "text": result.reply},
+            ])[-8:]
+            if len(sessions) > 100:
+                sessions.pop(next(iter(sessions)))
+        return result
+
+
+async def _answer(request: ChatRequest, history: list[dict], progress):
     def report(phase):
         if progress is not None:
             progress(phase)
@@ -187,6 +259,10 @@ async def answer_chat(request: ChatRequest, progress=None):
 
     report("thinking")
     language = "rw" if request.language == "auto" else request.language
+    if settings.mode != "live" and request.language == "auto":
+        recognized = quick_reply(request.text, "auto")
+        if recognized:
+            language = recognized[1]
     if settings.mode == "mock":
         return ChatResponse(reply=mock_reply(request.text, language),
                             language=language, simulated=True)
@@ -215,12 +291,6 @@ async def answer_chat(request: ChatRequest, progress=None):
             reply=rehearsal_reply(request.text, language),
             language=language, source_mode="rehearsal", simulated=True,
         )
-    # In-memory recent history for MVP; no personal recordings stored.
-    sessions: dict = app.state.sessions
-    history = (
-        [turn.model_dump() for turn in request.history]
-        if request.history is not None else ([] if HOSTED else sessions.get(request.session_id, []))
-    )
     uses_search = request.retrieval != "off" and needs_current_info(request.text)
     wikipedia = not uses_search and (
         request.retrieval == "on"
@@ -241,6 +311,11 @@ async def answer_chat(request: ChatRequest, progress=None):
             if fallback:
                 return fallback
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if plan.language == "other":
+            return ChatResponse(
+                language="rw", source_mode="language_choice",
+                reply="Mvuga Ikinyarwanda n'Icyongereza. Wahitamo uruhe rurimi?",
+            )
         language = plan.language
         query = plan.query.strip() or request.text
         uses_search = request.retrieval != "off" and plan.route == "news"
@@ -291,15 +366,11 @@ async def answer_chat(request: ChatRequest, progress=None):
                                     "Check on Google",
                                     url=search,
                                 )])
+        if not uses_search:
+            fallback = await outage_definition()
+            if fallback:
+                return fallback
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    # Store bounded session history without permanent persistence.
-    if request.history is None and not HOSTED:
-        sessions[request.session_id] = (
-            history + [{"role": "user", "text": request.text},
-                       {"role": "model", "text": reply}]
-        )[-8:]
-        if len(sessions) > 100:
-            sessions.pop(next(iter(sessions)))
     all_sources = (search_sources or sources)[:4]
     return ChatResponse(reply=reply, language=language,
                         source_mode="google" if search_sources else
@@ -330,25 +401,28 @@ async def transcribe(language: str = "rw", language_hint: Language | None = None
             raise HTTPException(status_code=422, detail="Recording is empty")
         if len(raw) > MAX_AUDIO_SIZE:
             raise HTTPException(status_code=413, detail="Recording is too large")
+        if not valid_recording(raw, content_type):
+            raise HTTPException(status_code=422, detail="Recording is invalid or silent")
+        gemini_mime = {
+            "audio/mp4": "audio/m4a", "audio/x-m4a": "audio/m4a", "audio/x-wav": "audio/wav",
+        }.get(content_type, content_type)
         confirmation = False
         detected_language = None
         if language == "rw":
-            transcript = await PindoSpeech(settings, app.state.client).transcribe(raw, content_type)
-        elif language == "en" and app.state.english:
+            transcript, confirmation, detected_language = await transcribe_rw(
+                raw, content_type, gemini_mime, settings, app.state.client,
+            )
+        elif language == "auto":
+            transcript, confirmation, detected_language = await transcribe_automatic(
+                raw, content_type, gemini_mime, settings, app.state.client,
+                prefer_rw=language_hint == "rw",
+            )
+        elif app.state.english:
             transcript = await app.state.english.transcribe(raw)
         else:
-            gemini_mime = {
-                "audio/mp4": "audio/m4a", "audio/x-m4a": "audio/m4a", "audio/x-wav": "audio/wav",
-            }.get(content_type, content_type)
-            if language == "auto":
-                transcript, confirmation, detected_language = await transcribe_automatic(
-                    raw, content_type, gemini_mime, settings, app.state.client,
-                    prefer_rw=language_hint == "rw",
-                )
-            else:
-                transcript = await transcribe_english_gemini(
-                    raw, gemini_mime, settings, app.state.client,
-                )
+            transcript = await transcribe_english_gemini(
+                raw, gemini_mime, settings, app.state.client,
+            )
         if not transcript:
             raise HTTPException(status_code=422, detail="No speech recognized")
         return TranscriptionResponse(text=transcript, language=language,
@@ -356,11 +430,14 @@ async def transcribe(language: str = "rw", language_hint: Language | None = None
                                      detected_language=detected_language)
     except UpstreamFailure as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RecordingTooLong as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         await audio.close()
 
 
 class SpeakRequest(BaseModel):
+    allow_pindo_voice: bool = False
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
     language: Language = "rw"
 
@@ -369,11 +446,15 @@ class SpeakRequest(BaseModel):
 async def synthesize(request: SpeakRequest):
     if settings.mode == "mock":
         return {"audio_url": None, "provider": "mock", "simulated": True}
-    if not settings.gemini_api_key:
+    if not settings.gemini_api_key and not (request.allow_pindo_voice and request.language == "rw"):
         return {"audio_url": None, "provider": "unavailable", "simulated": False}
     try:
-        audio = await currator_voice(request.text, settings, app.state.client)
-        return {"audio_url": audio, "provider": "currator", "simulated": False}
+        audio, provider = await asyncio.wait_for(
+            render_voice(request.text, request.language, request.allow_pindo_voice), 24,
+        )
+        return {"audio_url": audio, "provider": provider, "simulated": False}
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Voice timed out. Please try again.") from exc
     except UpstreamFailure as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

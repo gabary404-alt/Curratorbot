@@ -2,6 +2,51 @@
 
 Kinyarwanda-first voice assistant for the Currator wheeled robot demo. The software runs on a laptop before the robot arrives.
 
+## Stationary presentation on Windows
+
+After the Python environment is installed, double-click **Start Nshuti.cmd**. Leave the
+window open and visit <http://127.0.0.1:8000> in Chrome or Edge. Press Ctrl+C to stop.
+The launcher disables motors, serial and paid search grounding. It uses live mode when a
+Gemini key is configured and rehearsal otherwise. Hosted deployments use separate settings.
+
+The development key can go in `%LOCALAPPDATA%\CurratorBot\.env` as
+`GEMINI_API_KEY=your_key`. Keep this file outside OneDrive and Git. The key is plain
+text. Never share the file. An environment or project key takes precedence. Restart after
+changing it. A successful health check alone does not prove the upstream service works.
+
+1. Connect a USB audio speaker to the computer and mount the speaker inside the robot.
+   A paired Bluetooth speaker also works. The serial motor cable does not carry browser audio.
+2. Open **Sound settings** and choose **Show device names**. Allow microphone access.
+   The app releases this permission-check stream without recording it.
+3. Choose the computer microphone as input and the robot speaker as output. Use **Test
+   speaker in Kinyarwanda**. Check that only the robot speaks. On browsers that cannot
+   choose an output, set the speaker in the operating system before opening the console.
+4. Choose Kinyarwanda and ask “Muraho neza! Witwa nde?” Wait for the reply to finish.
+   Use **New chat** between visitors. Device choices and the backup setting apply to this tab.
+
+### A one-minute team demo
+
+1. In Auto, say **Muraho neza! Witwa nde?** Listen for Nshuti’s name. To test live
+   reasoning, ask **Abana bane bagabanye imyembe cumi n'ibiri ku buryo bungana.
+   Buri wese abona ingahe?** Each child should get three mangoes.
+2. Choose **New chat → Venue demo**. Ask **Imurikagurisha ribera he?** Look for the
+   three directions. Then ask **Ni nde wamfasha?** Nshuti points to the reception desk.
+   This is a fictional venue with prepared answers. No real staff are contacted.
+3. Switch to English. Ask **Where is the exhibition?** and **Who can help me?**
+   Choose **New chat** to exit. Ordinary conversations have no access to this venue.
+4. If recognition is uncertain, review and edit the words before sending. If sound
+   fails, check the selected output and use **Play reply**. Keep a keyboard available.
+
+For the separate USB controller test, install the serial extra and follow the
+[bench check](docs/HARDWARE_CONTRACT.md#first-usb-bench-check) with motor power disconnected.
+
+**Optional voice backup.** In Sound settings, enable Pindo only if it may receive reply
+text. It uses a different voice for Kinyarwanda when Gemini speech fails or is absent.
+The public service is rate limited. This option does not replace Gemini for reasoning.
+In the API, explicitly pass `allow_pindo_voice: true` on chat with `include_audio: true`
+or on synthesis. Use segmented playback for long answers. Prepared replies are labeled.
+Do not enable movement based on the audio check. See [hardware acceptance](docs/HARDWARE_CONTRACT.md).
+
 | Mode | Replies | Kinyarwanda speech | English speech |
 | --- | --- | --- | --- |
 | `mock` | Prepared, offline | Disabled | Disabled |
@@ -34,7 +79,7 @@ and plays the prepared reply using Currator’s voice when a Gemini key is confi
 **“Urakoze”** next. For English, select English and type **“What's your name?”**.
 Check the speaker volume.
 
-Pindo's public endpoints require internet access and are rate-limited by IP. Rehearsal conversations and Pindo transcription work without a key. Currator’s spoken output requires a Gemini key. The robot's movement controls are separate from this screen.
+Pindo's public endpoints require internet access and are rate-limited by IP. Rehearsal conversations and Pindo transcription work without a key. For voice output use a Gemini key or opt into the Kinyarwanda-only Pindo backup. The robot's movement controls are separate from this screen.
 
 ## Optional offline English recognition
 
@@ -59,8 +104,25 @@ exact weather or market prices.
 
 Add `GEMINI_API_KEY` and `CURRATOR_DEMO_PASSWORD` (a separate password of at least 16 characters)
 as sensitive Production variables in Vercel, then redeploy. Sign in with username `currator`
-and the demo password. Without both values the site defaults to rehearsal mode, where Research
-can show source links and the other modes use prepared replies. Keep hardware on the local server.
+and the demo password. Hosted rehearsal with a Gemini key or Pindo token also requires this
+password. If it is missing or too short, the server rejects requests before using a provider.
+For public rehearsal, remove both credentials. Keep hardware on the local server.
+
+## Conversation and recording limits
+
+- Local API calls without a session ID are independent. A client that wants server memory
+  should supply a unique random `session_id` for each conversation. Use one server process
+  for this in-memory feature. The browser and hosted clients send their own recent history.
+- The console records up to 30 seconds. Local English allows 31 seconds for codec timing
+  and rejects longer input. Edit transcripts over 1,500 characters before sending.
+- The console can discard silence when audio monitoring is available. With monitoring
+  unavailable, tap again to send. Audio leaves the computer in online recognition modes.
+- A streamed chat ends with a reply or error event. Handle the final event even on HTTP 200.
+  For segmented speech, play the first clip then synthesize the remaining text in order.
+- Auto replies use Kinyarwanda or English. An unsupported detected language prompts a
+  language choice. Set `venue_demo: true` per chat request for the fictional venue only.
+  It returns a labeled simulated reply and optional `directions`, without saving chat
+  history or looking up directions online. Voice generation still uses a speech provider.
 
 ## Verify before rehearsal
 

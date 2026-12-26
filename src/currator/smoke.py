@@ -5,7 +5,6 @@ import argparse
 import asyncio
 import base64
 import io
-import mimetypes
 import sys
 import time
 import wave
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from .audio_types import recording_mime
 from .config import Settings
 from .knowledge import look_up
 
@@ -47,6 +47,9 @@ def run(args: argparse.Namespace) -> None:
         config = status.json()
         if args.language not in config["speech_input"]:
             raise ValueError(f"{args.language} speech input is unavailable in {config['mode']} mode")
+        has_voice = args.language in config["speech_output"]
+        if args.output and not has_voice:
+            raise ValueError("Spoken output is unavailable. Add a Gemini key before using --output.")
         stage("Server", config["mode"])
 
         def synthesize(text: str) -> bytes:
@@ -61,9 +64,9 @@ def run(args: argparse.Namespace) -> None:
         if args.audio:
             if args.audio.stat().st_size > MAX_WAVE_BYTES:
                 raise ValueError("Recording is too large")
-            mime = mimetypes.guess_type(args.audio.name)[0] or "audio/wav"
-            mime = {"video/webm": "audio/webm", "video/mp4": "audio/mp4"}.get(mime, mime)
-            recording = (args.audio.name, args.audio.read_bytes(), mime)
+            recording = (
+                args.audio.name, args.audio.read_bytes(), recording_mime(args.audio, "audio/wav"),
+            )
         elif args.language == "rw":
             recording = ("generated.wav", synthesize(SAMPLE_TEXT), "audio/wav")
         else:
@@ -72,7 +75,12 @@ def run(args: argparse.Namespace) -> None:
         response = client.post(base + "/api/speech/transcribe", params={"language": args.language},
                                files={"audio": recording})
         response.raise_for_status()
-        transcript = response.json()["text"]
+        result = response.json()
+        if result.get("needs_confirmation"):
+            raise ValueError("The transcript needs confirmation. Try another recording.")
+        transcript = result.get("text")
+        if not isinstance(transcript, str) or not transcript.strip():
+            raise ValueError("No speech recognized")
         stage("Transcription", transcript)
         expected = args.expect if args.audio else args.expect or "muraho"
         if expected and expected.casefold() not in transcript.casefold():
@@ -84,9 +92,11 @@ def run(args: argparse.Namespace) -> None:
         })
         response.raise_for_status()
         reply = response.json()
+        if reply.get("source_mode") in {"live_unavailable", "source_unavailable"}:
+            raise ValueError("Currator couldn't complete the chat turn")
         stage("Chat (prepared)" if reply["simulated"] else "Chat (Gemini)", reply["reply"])
 
-        if args.language in config["speech_output"]:
+        if has_voice:
             audio = synthesize(reply["reply"])
             if args.output:
                 with args.output.open("xb") as output:
@@ -123,6 +133,8 @@ def main() -> int:
     parser.add_argument("--source-query", help="Look up Wikimedia sources without starting the server")
     args = parser.parse_args()
     if args.source_query:
+        if args.output:
+            parser.error("--output requires a speech check")
         try:
             asyncio.run(check_sources(args.source_query, args.language, args.expect))
         except (ValueError, httpx.HTTPError, ImportError) as error:

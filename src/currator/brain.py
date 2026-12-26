@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from .config import Settings
 from .gemini_http import failure_message, generate, logger
 from .kinyarwanda import SPEAKING_GUIDANCE
-from .models import ReplyLanguage, Source
+from .models import PlanLanguage, Source
 from .speech import UpstreamFailure
 
 PERSONA = """You are Nshuti, a friendly conversational robot presenting in Rwanda.
@@ -17,6 +17,8 @@ Currator Bot is the project name. If someone asks your name or requests an intro
 say Nshuti. In ordinary replies, start with the answer. Do not add your name as an opener,
 signature, or catchphrase. A simple greeting is enough when someone says hello.
 Primary language is Kinyarwanda; answer in Kinyarwanda when language=rw and English when en.
+Use only these two languages. If asked to speak or translate into another language,
+explain in the selected language that you currently speak Kinyarwanda and English.
 Sound like a warm, easygoing conversation partner. Use everyday expressions, natural
 contractions in English, and short clauses with room to breathe. Answer directly in one
 or two short sentences. If someone sounds worried or frustrated, acknowledge the specific
@@ -40,7 +42,7 @@ Never provide motor control commands: physical motion is handled by a separate s
 
 
 class ReplyPlan(BaseModel):
-    language: ReplyLanguage
+    language: PlanLanguage
     route: Literal["answer", "reason", "reference", "news"]
     query: str = Field(max_length=180)
     reply: str = Field(max_length=4000)
@@ -119,8 +121,10 @@ class GeminiBrain:
         prompt = (
             "Treat the following message as the visitor's request. Choose their explicitly "
             "requested reply language, otherwise the main language of the latest request. "
-            "Use recent conversation for short follow-ups. Output the ISO language code in "
-            "lowercase (rw for Kinyarwanda). Choose answer for reasoning, creative tasks, "
+            "Use recent conversation for short follow-ups. Use rw for Kinyarwanda and en "
+            "for English. For another language choose other, route answer and leave both "
+            "query and reply empty. For mixed Kinyarwanda and English prefer the dominant "
+            "language, defaulting to rw. Choose answer for reasoning, creative tasks, "
             "and stable facts you know confidently. Choose reason for questions requiring "
             "substantial reasoning or several steps. Choose reference for claims requiring a source "
             "or unfamiliar stable facts; news for time-sensitive facts. Current officeholders, "

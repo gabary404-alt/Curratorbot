@@ -3,10 +3,18 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 
 Language = Literal["rw", "en"]
-ReplyLanguage = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}$")]
+
+
+def _plan_language(code: object) -> object:
+    if isinstance(code, str) and code.isalpha() and len(code) in (2, 3):
+        return {"rw": "rw", "en": "en", "kin": "rw", "eng": "en"}.get(code.lower(), "other")
+    return code
+
+
+PlanLanguage = Annotated[Literal["rw", "en", "other"], BeforeValidator(_plan_language)]
 ChatText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
 
 
@@ -18,10 +26,12 @@ class ChatTurn(BaseModel):
 class ChatRequest(BaseModel):
     text: ChatText
     language: Literal["auto", "rw", "en"] = "rw"
-    session_id: str = Field(default="demo", pattern=r"^[\w-]{1,64}$")
+    session_id: str | None = Field(default=None, pattern=r"^[\w-]{1,64}$")
     retrieval: Literal["auto", "on", "off"] = "auto"
     history: list[ChatTurn] | None = Field(default=None, max_length=6)
     include_audio: bool = False
+    venue_demo: bool = False
+    allow_pindo_voice: bool = False
     segmented_audio: bool = False
     latency_budget_ms: int | None = Field(default=None, ge=500, le=15_000)
 
@@ -33,11 +43,13 @@ class Source(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
-    language: ReplyLanguage
+    language: Language
     source_mode: str = "none"
     sources: list[Source] = Field(default_factory=list)
     simulated: bool = False
+    directions: list[str] = Field(default_factory=list)
     audio_url: str | None = None
+    voice_provider: Literal["currator", "pindo"] | None = None
     remaining_speech: str = ""
     audio_error: str | None = None
 

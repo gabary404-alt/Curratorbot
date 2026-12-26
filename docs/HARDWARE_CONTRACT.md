@@ -22,6 +22,11 @@ Pi → ESP32 examples (the robot module uses exactly this transport if enabled):
 - `angular` is **radians per second**, positive = left by convention, magnitude capped at 0.4.
 - `duration_ms` max 750 ms. Firmware MUST validate all three fields, clamp independently, and stop at command expiration.
 - Firmware echoes the command ID and action, with an explicit boolean acceptance field. For example, `{"type":"ack","id":"142edb2787d3c96f","cmd":"stop","accepted":true}`.
+- Parse exactly one complete JSON object per newline. Reject trailing non-whitespace
+  and incomplete lines. After an interrupted write, the bridge prefixes the recovery
+  Stop with `!\n` so an unterminated Drive cannot become valid when the next line arrives.
+  Ignore the invalid line and acknowledge only the following complete Stop.
+  Verify this with motor power disconnected. Firmware must discard buffered input on reset.
 - Acknowledgements report controller acceptance. The app waits up to 500 ms and requires an acknowledged stop after a write failure or missing confirmation. Firmware must reject malformed JSON and enforce its own watchdog and stop behavior.
 
 ESP32 → Pi obstacle telemetry (proposed payload):
@@ -55,9 +60,16 @@ ROS 2 Jazzy on Ubuntu 24.04 ARM64 is appropriate if the hardware team already ha
 ## First USB bench check
 
 With the motor drive disconnected and the controller firmware publishing telemetry, install the
-serial extra with `python -m pip install -e '.[serial]'`. Connect the USB data cable, find the
-port with `python -m serial.tools.list_ports`, then run `python -m currator.usb_check COM3`.
-Replace `COM3` with the port shown on your machine. Close other serial monitors first.
+serial extra with `python -m pip install -e '.[serial]'` inside the project environment.
+Connect the USB data cable and close other serial monitors. On Windows, double-click
+**Check Robot USB.cmd** and enter the number next to the controller's COM port.
+If you are unsure, press Enter to cancel. The app opens only the port you select.
+For a known port use `python -m currator.usb_check COM3` or substitute its Linux device path.
+Opening a serial port can reset some boards. Keep the drive disconnected throughout.
+
+The robot speaker is an independent USB or Bluetooth audio device paired to the computer.
+Select it in **Sound settings** alongside the computer microphone. The hosted page can
+use these browser audio devices. It cannot open this local Python controller bridge.
 
 The check listens for three valid sensor frames. It sends no motion commands. Its result confirms
 the computer can read sensor messages. Emergency-stop behavior and command acknowledgements

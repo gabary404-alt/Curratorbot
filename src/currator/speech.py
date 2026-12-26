@@ -3,17 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import re
-from difflib import SequenceMatcher
 from typing import Literal
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 from pydantic import BaseModel
 
+from .audio import MAX_VOICE_BASE64, valid_recording, voice_url
 from .config import Settings
 from .gemini_http import failure_message, generate, logger
-from .kinyarwanda import LISTENING_GUIDANCE, prepare_for_speech
+from .kinyarwanda import LISTENING_GUIDANCE, prepare_for_speech, recognition_disagrees
 
 PINDO_ROOT = "https://api.pindo.io/ai"
 ALLOWED_MEDIA_HOSTS = {
@@ -28,88 +27,127 @@ class UpstreamFailure(RuntimeError):
 
 class DetectedSpeech(BaseModel):
     text: str
-    language: Literal["rw", "mixed", "other"]
+    language: Literal["rw", "en", "mixed", "other"]
     unclear: bool
+
+
+async def _detect(
+    raw: bytes, mime: str, settings: Settings, client: httpx.AsyncClient,
+) -> DetectedSpeech:
+    try:
+        result = await asyncio.wait_for(
+            transcribe_english_gemini(raw, mime, settings, client, automatic=True), 16,
+        )
+        return DetectedSpeech.model_validate_json(result)
+    except (ValueError, TimeoutError) as exc:
+        raise UpstreamFailure("Speech detection couldn't verify the recording. Try again.") from exc
+
+
+async def transcribe_rw(
+    raw: bytes, mime: str, gemini_mime: str, settings: Settings, client: httpx.AsyncClient,
+) -> tuple[str, bool, str]:
+    fallback = settings.mode == "live" and bool(settings.gemini_api_key)
+    try:
+        transcript = await asyncio.wait_for(
+            PindoSpeech(settings, client).transcribe(raw, mime), 12 if fallback else 32,
+        )
+        if transcript or not fallback:
+            return transcript, False, "rw"
+    except (TimeoutError, UpstreamFailure) as exc:
+        if not fallback:
+            if isinstance(exc, TimeoutError):
+                raise UpstreamFailure("Kinyarwanda recognition timed out. Try again.") from exc
+            raise
+    detected = await _detect(raw, gemini_mime, settings, client)
+    confirm = detected.unclear or detected.language not in {"rw", "mixed"}
+    return detected.text.strip(), confirm, detected.language
 
 
 async def transcribe_automatic(
     raw: bytes, mime: str, gemini_mime: str, settings: Settings, client: httpx.AsyncClient,
     *, prefer_rw: bool = False,
 ) -> tuple[str, bool, str]:
-    async def recognize_rw():
+    async def recognize_rw(timeout: float):
         try:
-            return await asyncio.wait_for(PindoSpeech(settings, client).transcribe(raw, mime), 3)
+            return await asyncio.wait_for(
+                PindoSpeech(settings, client).transcribe(raw, mime), timeout,
+            )
         except (TimeoutError, UpstreamFailure):
             return None
 
-    # Overlap the two recognizers after a Kinyarwanda turn. Gemini still chooses the language.
-    parallel = asyncio.create_task(recognize_rw()) if prefer_rw else None
+    # Reuse any in-flight specialist request if language detection fails.
+    parallel = asyncio.create_task(recognize_rw(12)) if prefer_rw else None
     try:
-        result = await transcribe_english_gemini(raw, gemini_mime, settings, client, automatic=True)
         try:
-            detected = DetectedSpeech.model_validate_json(result)
-        except ValueError as exc:
-            raise UpstreamFailure("Speech detection couldn't verify the recording. Try again.") from exc
+            detected = await _detect(raw, gemini_mime, settings, client)
+        except UpstreamFailure:
+            specialist = await parallel if parallel else await recognize_rw(12)
+            if specialist:
+                return specialist, False, "rw"
+            raise
         original = detected.text.strip()
-        if not original or detected.language != "rw":
-            return original, detected.unclear, detected.language
-        specialist = await parallel if parallel else await recognize_rw()
+        if detected.language != "rw":
+            return original, detected.unclear or detected.language == "other", detected.language
+        if parallel is not None:
+            try:
+                specialist = await asyncio.wait_for(parallel, 3)
+            except TimeoutError:
+                specialist = None
+        else:
+            specialist = await recognize_rw(3)
     finally:
         if parallel is not None and not parallel.done():
             parallel.cancel()
             await asyncio.gather(parallel, return_exceptions=True)
     if not specialist:
         return original, detected.unclear, detected.language
-    a = re.findall(r"\w+", original.casefold())
-    b = re.findall(r"\w+", specialist.casefold())
-    materially_different = SequenceMatcher(None, a, b, autojunk=False).ratio() < 0.55
-    def critical(tokens):
-        return [word for word in tokens if (
-            any(char.isdigit() for char in word) or word.startswith(("sin", "nti", "nta"))
-        )]
-
-    needs_review = detected.unclear or materially_different or critical(a) != critical(b)
-    return specialist, needs_review, detected.language
+    # An empty primary result cannot corroborate the specialist. Offer a review
+    # rather than losing the words or automatically acting on possible silence.
+    review = not original or detected.unclear or recognition_disagrees(original, specialist)
+    return specialist, review, "rw"
 
 
 async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClient) -> str:
     """Speak the supplied text using the same Gemini voice in both languages."""
     try:
-        response = await client.post(
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
-            headers={"x-goog-api-key": settings.gemini_api_key},
-            json={
-                "model": "gemini-3.8-flash-lite-tts",
-                "store": False,
-                "input": [{"type": "user_input", "content": [{
-                    "type": "text",
-                    "text": prepare_for_speech(text),
-                    "annotations": [{
-                        "type": "speech_metadata",
-                        "style": (
-                            "A warm, relaxed conversation partner. Use the natural rhythm "
-                            "of the language, breathe at punctuation, and pronounce Kinyarwanda "
-                            "names and vowel sounds carefully. Read only the supplied words."
-                        ),
-                    }],
-                }]}],
-                "response_format": {"type": "audio"},
-                "generation_config": {
-                    "speech_config": [{"voice": "Zubenelgenubi"}],
-                },
+        payload = {
+            "model": "gemini-3.8-flash-lite-tts",
+            "store": False,
+            "input": [{"type": "user_input", "content": [{
+                "type": "text",
+                "text": prepare_for_speech(text),
+                "annotations": [{
+                    "type": "speech_metadata",
+                    "style": (
+                        "A warm, relaxed conversation partner. Use the natural rhythm "
+                        "of the language, breathe at punctuation, and pronounce Kinyarwanda "
+                        "names and vowel sounds carefully. Read only the supplied words."
+                    ),
+                }],
+            }]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {
+                "speech_config": [{"voice": "Zubenelgenubi"}],
             },
-            timeout=18,
-        )
+        }
+        for attempt in range(2):
+            response = await client.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers={"x-goog-api-key": settings.gemini_api_key},
+                json=payload, timeout=12,
+            )
+            # Retry only an explicit transient rejection. A lost response may
+            # already have consumed quota. The caller's latency budget still applies.
+            if attempt or response.status_code not in {500, 502, 503, 504}:
+                break
+            await asyncio.sleep(0.35)
         response.raise_for_status()
         clips = [
             item["data"] for step in response.json()["steps"]
             if step["type"] == "model_output"
             for item in step["content"] if item["type"] == "audio"
         ]
-        raw = clips[-1]
-        if len(raw) > 3_200_000 or not base64.b64decode(raw, validate=True).startswith(b"RIFF"):
-            raise ValueError("Invalid WAV")
-        return "data:audio/wav;base64," + raw
+        return voice_url(clips)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise UpstreamFailure("Nshuti's voice is unavailable. Try playing the reply again.") from exc
 
@@ -189,6 +227,27 @@ class PindoSpeech:
             raise UpstreamFailure("Pindo service unavailable") from exc
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             raise UpstreamFailure("Kinyarwanda speech recognition unavailable") from exc
+
+    async def voice(self, text: str) -> str:
+        """Fetch only a validated media URL, without sending the API token to storage."""
+        if len(prepare_for_speech(text)) > 800:
+            raise UpstreamFailure("Use segmented playback for long Pindo replies.")
+        url = await self.speak(text)
+        if not url:
+            raise UpstreamFailure("No valid Pindo audio location.")
+        try:
+            data = bytearray()
+            async with self.client.stream("GET", url, follow_redirects=False, timeout=8) as res:
+                res.raise_for_status()
+                async for chunk in res.aiter_bytes(65536):
+                    if len(data) + len(chunk) > MAX_VOICE_BASE64 * 3 // 4:
+                        raise ValueError("Oversized speech")
+                    data.extend(chunk)
+            if not valid_recording(bytes(data), "audio/wav"):
+                raise ValueError("Invalid speech")
+            return "data:audio/wav;base64," + base64.b64encode(data).decode("ascii")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise UpstreamFailure("Pindo voice is unavailable. Please try again.") from exc
 
     async def speak(self, text: str) -> str | None:
         body: dict[str, str | float] = {
