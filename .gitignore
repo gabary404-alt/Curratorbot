@@ -10,6 +10,11 @@ __pycache__/
 dist/
 build/
 *.wav
+!src/currator/demo_audio/name-rw.wav
+!src/currator/demo_audio/room-rw.wav
+!src/currator/demo_audio/room-en.wav
+!src/currator/demo_audio/help-rw.wav
+!src/currator/demo_audio/help-en.wav
 *.mp3
 *.webm
 *.ogg

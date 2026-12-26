@@ -6,8 +6,15 @@ import httpx
 import pytest
 
 from currator.config import Settings
-from currator.kinyarwanda import prepare_for_speech
+from currator.kinyarwanda import normalize_spoken_greeting, prepare_for_speech
 from currator.speech import UpstreamFailure, currator_voice, transcribe_automatic
+
+
+def test_split_greeting_is_repaired_without_rewriting_unrelated_speech():
+    assert normalize_spoken_greeting("Muri aho neza witwa nde?") == "Muraho neza witwa nde?"
+    assert normalize_spoken_greeting("Muri aho neza! Ukora iki?") == "Muraho neza! Ukora iki?"
+    for phrase in ("Muri aho neza i Kigali?", "Muri aho?", "Niba muri aho neza", "Muraho."):
+        assert normalize_spoken_greeting(phrase) == phrase
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,7 @@ english = ["vosk>=0.3.45,<0.4"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-currator = ["static/*.html", "static/*.css", "static/*.js"]
+currator = ["static/*.html", "static/*.css", "static/*.js", "demo_audio/*.wav"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

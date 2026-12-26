@@ -12,7 +12,12 @@ from pydantic import BaseModel
 from .audio import MAX_VOICE_BASE64, valid_recording, voice_url
 from .config import Settings
 from .gemini_http import failure_message, generate, logger
-from .kinyarwanda import LISTENING_GUIDANCE, prepare_for_speech, recognition_disagrees
+from .kinyarwanda import (
+    LISTENING_GUIDANCE,
+    normalize_spoken_greeting,
+    prepare_for_speech,
+    recognition_disagrees,
+)
 
 PINDO_ROOT = "https://api.pindo.io/ai"
 ALLOWED_MEDIA_HOSTS = {
@@ -220,7 +225,7 @@ class PindoSpeech:
             )
             resp.raise_for_status()
             transcript = _read_data(resp.json()).get("text")
-            return transcript.strip() if isinstance(transcript, str) else ""
+            return normalize_spoken_greeting(transcript.strip()) if isinstance(transcript, str) else ""
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429:
                 raise UpstreamFailure("Pindo rate limit reached. Try again shortly.") from exc

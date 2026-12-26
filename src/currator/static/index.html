@@ -135,7 +135,7 @@
         </form>
       </section>
     </div>
-    <p class="privacy">Online voice recognition sends your recording to speech providers. Use New chat between visitors.</p>
+    <p class="privacy">Online recognition shares recordings with speech providers. <span id="backup-note">Pindo can receive Kinyarwanda replies for backup speech.</span> Use New chat between visitors.</p>
   </main>
   <dialog id="sound-panel" aria-labelledby="sound-title">
     <form method="dialog"><h2 id="sound-title">Sound settings</h2><button aria-label="Close sound settings">×</button></form>
@@ -146,12 +146,15 @@
     <label for="speaker-output">Reply speaker</label>
     <select id="speaker-output"><option value="">System speaker</option></select>
     <button id="sound-choose" type="button" hidden>Choose another speaker</button>
-    <label class="backup"><input type="checkbox" id="allow-pindo"> Use Pindo if Gemini voice is unavailable</label>
-    <p class="note">For Kinyarwanda only. Pindo receives the reply text and speaks in a different voice.</p>
+    <label class="backup"><input type="checkbox" id="allow-pindo" checked> Automatic Pindo voice backup</label>
+    <p class="note">If Gemini voice fails, Pindo receives the Kinyarwanda reply and reads it in a different voice.</p>
+    <label class="backup"><input type="checkbox" id="review-voice"> Review each transcript before sending</label>
+    <p class="note">Correct names, numbers or places in the text box. Press Send to hear the answer.</p>
     <p id="device-status" role="status"></p>
     <button type="button" id="sound-test" disabled>Test speaker in Kinyarwanda</button>
   </dialog>
   <script src="/static/devices.js"></script>
+  <script src="/static/playback.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

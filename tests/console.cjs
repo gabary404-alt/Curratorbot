@@ -399,6 +399,7 @@ const latestMessage = () => element('conversation').children.at(-1).textContent;
   assert.equal(element('retrieval').disabled, true);
   assert.equal(element('try-name').textContent, 'Where is the exhibition?');
   environment.fetch = async (path, options) => {
+    if (path === '/api/speech/synthesize') return normalFetch(path, options);
     assert.equal(path, '/api/chat');
     assert.equal(JSON.parse(options.body).venue_demo, true);
     return {ok: true, json: async () => ({
@@ -429,6 +430,147 @@ const latestMessage = () => element('conversation').children.at(-1).textContent;
   assert.equal(JSON.parse(numericChat.options.body).text, '3 + 5 = 8');
   assert.equal(JSON.parse(numericChat.options.body).language, 'en');
   console.log('PASS Auto keeps the spoken language when only digits and symbols are transcribed');
+
+  value('stopSpeech()');
+  config.mode = 'live';
+  config.pindo_voice_available = true;
+  element('allow-pindo').checked = true;
+  const synth = [];
+  const payloads = [];
+  let questionReply;
+  let failures = [];
+  environment.fetch = async (path, options) => {
+    const body = JSON.parse(options.body);
+    if (path === '/api/chat') {
+      payloads.push(body);
+      return {ok: true, json: async () => questionReply};
+    }
+    assert.equal(path, '/api/speech/synthesize');
+    synth.push(body);
+    if (failures.length) {
+      const status = failures.shift();
+      return {ok: false, status, json: async () => ({detail: 'Temporary failure'})};
+    }
+    return {ok: true, json: async () => ({
+      provider: body.prefer_pindo_voice ? 'pindo' : 'currator', audio_url: 'fresh.wav',
+    })};
+  };
+  for (const language of ['rw','en']) {
+    element('lang').value = language;
+    questionReply = {language, reply: language === 'rw' ? 'Yego.' : 'Yes.', audio_url: null};
+    const start = audioPlays;
+    element('prompt').value = 'A typed question';
+    element('chat-form').listeners.submit({preventDefault() {}});
+    await flush();
+    assert.equal(payloads.at(-1).include_audio, false);
+    assert.equal(synth.at(-1).text, questionReply.reply);
+    assert.equal(synth.at(-1).allow_pindo_voice, language === 'rw');
+    assert.equal(audioPlays, start + 1);
+    value('speech.player.onended()');
+  }
+  console.log('PASS Both typed languages show text and automatically speak a null-audio response');
+
+  questionReply = {language:'rw',reply:'Muraho!',audio_error:'Timed out',audio_url:null};
+  const beforeRecovery = audioPlays;
+  await value("ask('Witwa nde?', 'rw')");
+  await flush();
+  assert.equal(audioPlays, beforeRecovery + 1);
+  const stale = value('speech.player');
+  stale.onerror();
+  await flush();
+  assert.equal(audioPlays, beforeRecovery + 2);
+  assert.equal(synth.at(-1).prefer_pindo_voice, true);
+  stale.onerror();
+  await flush();
+  assert.equal(audioPlays, beforeRecovery + 2);
+  value('speech.player.onerror()');
+  await flush();
+  assert.equal(value('speech'), null);
+  assert.equal(audioPlays, beforeRecovery + 2);
+  assert.equal(element('conversation').children.at(-1).children.at(-1).textContent, 'Try speech again');
+  console.log('PASS Audio timeout and device decode failures recover once, ignoring stale players');
+
+  const beforeGateway = synth.length;
+  failures = [502];
+  await value("ask('Retry', 'rw')");
+  await flush();
+  assert.equal(synth.length, beforeGateway + 2);
+  value('speech.player.onended()');
+  failures = [429];
+  await value("ask('Quota', 'rw')");
+  await flush();
+  assert.equal(synth.length, beforeGateway + 3);
+  assert.equal(value('speech'), null);
+  console.log('PASS Gateway refusal retries once, quota errors never loop');
+
+  environment.Audio = class extends Audio {
+    constructor(url) { super(url); this.currentTime = 0; }
+  };
+  const startStall = audioPlays;
+  await value("speak('First. Next.', 'rw', document.createElement('div'), 'intro.wav')");
+  expire(8000);
+  await flush();
+  assert.equal(audioPlays, startStall + 2);
+  value('stopSpeech()');
+  assert.equal(timers.size, 0);
+  console.log('PASS Stalled playback gets a single recovery and Stop cancels its watchdog');
+
+  environment.Audio = Audio;
+  const startSoak = audioPlays;
+  for (let i=0;i<200;i++) {
+    const lang = i % 2 ? 'en' : 'rw';
+    questionReply = {language:lang,reply:'Answer ' + i,audio_url:null};
+    await value("ask('Question " + i + "', '" + lang + "')");
+    await flush();
+    assert.equal(synth.at(-1).text, 'Answer ' + i);
+    assert.ok(payloads.at(-1).history.length <= 6);
+    value('speech.player.onended()');
+    assert.equal(timers.size, 0);
+  }
+  assert.equal(audioPlays, startSoak + 200);
+  assert.equal(value('history.length'), 6);
+  element('new-chat').listeners.click();
+  assert.equal(value('history.length'), 0);
+  console.log('PASS 200 alternating spoken browser replies keep three exchanges and release timers');
+
+  questionReply = {language:'rw',reply:'a'.repeat(1499) + '😀',audio_url:'ready.wav'};
+  await value("ask('History', 'rw')");
+  await flush();
+  assert.equal(value('history.at(-1).text.endsWith("😀")'), true);
+  value('stopSpeech()');
+  console.log('PASS Unicode history cutoff keeps complete characters');
+
+  const online = environment.fetch;
+  environment.fetch = (path, options) => path === '/api/chat' ?
+    {ok:false,status:503,json:async()=>({detail:'Unavailable'})} : online(path, options);
+  const beforeOutage = synth.length;
+  const answered = await value("ask('Private synthetic question', 'rw')");
+  await flush();
+  assert.equal(answered,false);
+  assert.equal(synth.length, beforeOutage + 1);
+  assert.equal(synth.at(-1).prefer_pindo_voice, true);
+  assert.equal(synth.at(-1).text.includes('Private'), false);
+  assert.match(synth.at(-1).text,/sinshoboye/);
+  value('speech.player.onended()');
+  console.log('PASS Outage speech sends only a fixed status to Pindo and preserves the question');
+
+  environment.fetch = online;
+  environment.Audio = class extends Audio {
+    play() { return Promise.reject(Object.assign(new Error('Blocked'),{name:'NotAllowedError'})); }
+  };
+  const blockedCalls = synth.length;
+  questionReply = {language:'rw',reply:'Yego.',audio_url:'ready.wav'};
+  await value("ask('Blocked', 'rw')");
+  await flush();
+  const playButton = element('conversation').children.at(-1).children.at(-1);
+  assert.equal(playButton.textContent,'Play reply');
+  environment.Audio = Audio;
+  playButton.listeners.click();
+  await flush();
+  assert.equal(value('speech.player.url'),'ready.wav');
+  assert.equal(synth.length,blockedCalls);
+  value('speech.player.onended()');
+  console.log('PASS Browser permission denial reuses the same audio after a gesture');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

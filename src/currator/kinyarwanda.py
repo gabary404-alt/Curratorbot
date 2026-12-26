@@ -23,6 +23,14 @@ def _normalize_apostrophes(text: str) -> str:
     return unicodedata.normalize("NFC", text).replace("’", "'").replace("ʼ", "'")
 
 
+def normalize_spoken_greeting(text: str) -> str:
+    """Repair Pindo's observed split in standalone greetings and introductions only."""
+    return re.sub(
+        r"^muri\s+aho\s+neza(?=[,.!? ]*(?:(?:witwa nde|ukora iki|uri nde)[.?! ]*)?$)",
+        "Muraho neza", text, count=1, flags=re.IGNORECASE,
+    )
+
+
 def _recognition_words(text: str) -> list[str]:
     normalized = _normalize_apostrophes(text)
     normalized = re.sub(r"(?<=\d)\s*:\s*(?=\d)", ":", normalized)

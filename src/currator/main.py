@@ -22,6 +22,7 @@ from pydantic import BaseModel, StringConstraints
 from .audio import valid_recording
 from .brain import GeminiBrain, mock_reply
 from .config import HOSTED, Settings
+from .demo_voice import DEMO_CLIPS
 from .english import LocalEnglishSpeech, RecordingTooLong
 from .knowledge import definition_during_outage, look_up, needs_current_info, needs_wikipedia, news_lookup
 from .models import (ChatRequest, ChatResponse, Language, RobotCommand, RobotResult, Source,
@@ -105,6 +106,8 @@ async def status():
         "speech_input": speech_input_languages(),
         "offline_english": app.state.english is not None,
         "pindo_voice_available": settings.mode != "mock",
+        "prepared_speech": {k: list(v) for k, v in DEMO_CLIPS.items()}
+        if settings.mode != "mock" else {},
         "speech_output": ["rw", "en"] if settings.mode != "mock" and settings.gemini_api_key else [],
         "motion_enabled": settings.enable_motion, "hosted": HOSTED,
         "robot_transport": settings.robot_transport,
@@ -438,6 +441,8 @@ async def transcribe(language: str = "rw", language_hint: Language | None = None
 
 class SpeakRequest(BaseModel):
     allow_pindo_voice: bool = False
+    prefer_pindo_voice: bool = False
+    use_prepared_voice: bool = False
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
     language: Language = "rw"
 
@@ -446,12 +451,23 @@ class SpeakRequest(BaseModel):
 async def synthesize(request: SpeakRequest):
     if settings.mode == "mock":
         return {"audio_url": None, "provider": "mock", "simulated": True}
+    if request.use_prepared_voice and not request.prefer_pindo_voice:
+        clip = DEMO_CLIPS[request.language].get(request.text)
+        if clip:
+            return {"audio_url": clip, "provider": "prepared", "simulated": False}
     if not settings.gemini_api_key and not (request.allow_pindo_voice and request.language == "rw"):
         return {"audio_url": None, "provider": "unavailable", "simulated": False}
     try:
-        audio, provider = await asyncio.wait_for(
-            render_voice(request.text, request.language, request.allow_pindo_voice), 24,
-        )
+        if request.prefer_pindo_voice and request.allow_pindo_voice and request.language == "rw":
+            # Browser could not decode the first clip. Do not replay the same cached bytes.
+            audio = await asyncio.wait_for(
+                PindoSpeech(settings, app.state.client).voice(request.text), 16,
+            )
+            provider = "pindo"
+        else:
+            audio, provider = await asyncio.wait_for(
+                render_voice(request.text, request.language, request.allow_pindo_voice), 24,
+            )
         return {"audio_url": audio, "provider": provider, "simulated": False}
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="Voice timed out. Please try again.") from exc

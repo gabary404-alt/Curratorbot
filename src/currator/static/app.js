@@ -5,6 +5,7 @@ const hint = $('hint');
 const record = $('record');
 const language = $('lang');
 const devices = window.NshutiDevices;
+const playback = window.NshutiPlayback;
 const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(12)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 const modes = {
@@ -24,7 +25,12 @@ const AUDIO_CHECK_MS = 50;
 const MAX_QUESTION_LENGTH = 1500;
 const backup = $('allow-pindo');
 const allowPindo = () => Boolean(config?.pindo_voice_available && backup.checked);
-const canSpeak = lang => config.speech_output.includes(lang) || (lang === 'rw' && allowPindo());
+const preparedVoice = (lang, text) => config.prepared_speech?.[lang]?.includes(text);
+const canSpeak = (lang, text) => config.mode !== 'mock' && (preparedVoice(lang, text) ||
+  config.speech_output.includes(lang) ||
+  (lang === 'rw' && allowPindo()) || Boolean(playback?.localVoice(lang)));
+const updateBackupNote = () => { $('backup-note').hidden = !allowPindo(); };
+backup.addEventListener('change', updateBackupNote);
 
 async function withDeadline(run, duration, message, parentSignal) {
   const controller = new AbortController();
@@ -110,11 +116,12 @@ async function jsonResponse(response) {
   try {
     data = await response.json();
   } catch {
-    throw new Error('The server sent an unreadable response. Please try again.');
+    throw Object.assign(new Error('The server sent an unreadable response. Please try again.'),
+      {status: response.status});
   }
   if (!response.ok) {
     const message = typeof data?.detail === 'string' ? data.detail : 'The request failed. Please try again.';
-    throw new Error(message);
+    throw Object.assign(new Error(message), {status: response.status});
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('The server sent an unreadable response. Please try again.');
@@ -145,15 +152,17 @@ async function loadStatus() {
         !Array.isArray(status.speech_output)) throw new Error('Unexpected status response.');
     config = status;
     backup.disabled = !config.pindo_voice_available;
+    updateBackupNote();
     devices?.connect(stopSpeech, config.speech_output.includes('rw') || config.pindo_voice_available ? () => {
+      playback?.prime();
       const phrase = 'Muraho neza! Nitwa Nshuti.';
       const entry = bubble(phrase, 'bot test-phrase', 'rw');
       void speak(phrase, 'rw', entry);
-    } : null, () => canSpeak('rw'));
+    } : null, () => canSpeak('rw', 'Muraho neza! Nitwa Nshuti.'));
     if (!config.speech_input.includes('auto') && language.value === 'auto') language.value = 'rw';
     const [title, notice] = modes[config.mode];
     $('status').textContent = title;
-    $('mode-warning').textContent = [notice, config.hosted ? 'Browser demo. Robot controls run on the robot computer.' : ''].filter(Boolean).join(' ');
+    $('mode-warning').textContent = [notice, config.hosted ? 'Stationary demo. Choose the robot speaker in Sound settings.' : ''].filter(Boolean).join(' ');
     setPhase('idle');
     hint.textContent = readyMessage();
   } catch {
@@ -174,6 +183,7 @@ function stopSpeech() {
   const previous = speech;
   speech = null;
   previous?.controller.abort();
+  if (previous) clearTimeout(previous.watchdog);
   previous?.player?.pause();
   setFace(phase);
   $('stop-audio').disabled = true;
@@ -185,118 +195,188 @@ $('stop-audio').addEventListener('click', () => {
 });
 
 function appendPlayButton(entry, label, play) {
-  entry.querySelector('button')?.remove();
+  entry.querySelector('.voice-retry')?.remove();
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
-  button.className = 'replay';
+  button.className = 'replay voice-retry';
   button.addEventListener('click', () => {
     if (phase !== 'idle') return;
+    playback?.prime();
     button.remove();
     play();
   });
   entry.append(button);
 }
 
-async function speak(text, lang, entry, audioUrl = null, remainder = '') {
+async function speak(text, lang, entry, audioUrl = null, remainder = '', recovering = false) {
   stopSpeech();
-  if (!canSpeak(lang)) return;
+  if (!canSpeak(lang, text)) {
+    if (config.mode !== 'mock') hint.textContent = 'Voice unavailable. Check Sound settings.';
+    return;
+  }
   const active = {controller: new AbortController(), player: null};
   speech = active;
+  const signal = active.controller.signal;
   $('stop-audio').disabled = false;
-  const finish = (message) => {
+  const finish = message => {
     if (speech !== active) return;
     stopSpeech();
     if (phase === 'idle') hint.textContent = message || readyMessage();
   };
-  const started = () => {
-    if (speech === active) {
-      setFace('speaking');
-      hint.textContent = 'Speaking…';
-    }
+  const preparing = () => {
+    setFace('preparing');
+    hint.textContent = recovering ? 'Recovering speech…' : 'Preparing my voice…';
   };
 
-  try {
-    const generate = async part => {
-      const result = await withDeadline(signal => post('/api/speech/synthesize', {
-        text: part, language: lang, allow_pindo_voice: allowPindo(),
-      }, signal), 30000, 'Voice took too long. Please try again.', active.controller.signal);
-      if (speech === active && result.provider === 'pindo') showBackupLabel(entry);
-      return result.audio_url;
-    };
-    const nextPart = () => {
-      const chars = Array.from(remainder);
-      let end = Math.min(800, chars.length);
-      if (end < chars.length) {
-        for (let i = end - 1; i > 0; i--) {
-          if (/\s/.test(chars[i])) { end = i; break; }
-        }
+  // Keep the pending text until its clip ends, even while prefetching the next one.
+  let pending = text;
+  let localOnly = false;
+  const generate = async part => {
+    if (localOnly) return {local: true, part};
+    const usePindo = lang === 'rw' && allowPindo();
+    try {
+      const prepared = !recovering && Boolean(preparedVoice(lang, part));
+      if (!prepared && !config.speech_output.includes(lang) && !usePindo) throw new Error('No online voice.');
+      const request = () => withDeadline(child => post('/api/speech/synthesize', {
+        text: part, language: lang, allow_pindo_voice: usePindo,
+        prefer_pindo_voice: usePindo && recovering,
+        use_prepared_voice: prepared,
+      }, child), 30000, 'Voice took too long. Please try again.', signal);
+      let result;
+      try {
+        result = await request();
+      } catch (error) {
+        // One retry on a rejected gateway request. Never loop on quota, access or Stop.
+        if (signal.aborted || ![502, 504].includes(error.status)) throw error;
+        result = await request();
       }
-      const part = chars.slice(0, end).join('');
-      remainder = chars.slice(end).join('').trimStart();
-      return part;
-    };
-    if (!audioUrl) {
-      setFace('preparing');
-      hint.textContent = 'Preparing my voice…';
+      if (!result.audio_url) throw new Error('Speech service unavailable.');
+      return {url: result.audio_url, provider: result.provider, part};
+    } catch (error) {
+      if (signal.aborted || !playback?.localVoice(lang)) throw error;
+      localOnly = true;
+      return {local: true, part};
+    }
+  };
+  const nextPart = limit => {
+    const chars = Array.from(remainder);
+    let end = Math.min(limit, chars.length);
+    if (end < chars.length) {
+      for (let i = end - 1; i > 0; i--) {
+        if (/\s/.test(chars[i])) { end = i; break; }
+      }
+      for (let i = end - 1; i >= Math.floor(end / 2); i--) {
+        if (/[.!?]/.test(chars[i]) && /\s/.test(chars[i + 1])) { end = i + 1; break; }
+      }
+    }
+    const part = chars.slice(0, end).join('');
+    remainder = chars.slice(end).join('').trimStart();
+    return part;
+  };
+  const retryButton = message => {
+    appendPlayButton(entry, 'Try speech again', () => void speak(pending, lang, entry));
+    finish(message);
+  };
+  let clip;
+  try {
+    preparing();
+    if (audioUrl) {
+      clip = {url: audioUrl, part: text.slice(0, text.length - remainder.length).trimEnd()};
+    } else {
       remainder = text;
-      audioUrl = await generate(nextPart());
-      if (speech !== active) return;
+      clip = await generate(nextPart(320));
     }
     while (speech === active) {
-      if (!audioUrl) throw new Error('Nshuti’s voice is temporarily unavailable.');
-      active.player = new Audio(audioUrl);
-      const player = active.player;
+      if (clip.error) throw clip.error;
+      const player = clip.local ? playback.localPlayer(clip.part, lang) :
+        (playback?.player(clip.url) || new Audio(clip.url));
+      if (!player) throw new Error('Voice unavailable. Check Sound settings.');
+      active.player = player;
       if (devices) {
         await withDeadline(() => devices.route(player), 5000,
-          'Speaker connection timed out. Check Sound settings.', active.controller.signal);
+          'Speaker connection timed out. Check Sound settings.', signal);
         if (speech !== active) return;
       }
-      player.onplaying = () => {
-        if (active.player === player) started();
-      };
+      if (clip.provider === 'pindo') showBackupLabel(entry);
+      if ((clip.local || clip.provider === 'prepared') && !entry.querySelector('.local-label')) {
+        const label = document.createElement('small');
+        label.className = 'local-label';
+        label.textContent = clip.local ? 'Device voice' : 'Prepared voice';
+        entry.append(label);
+        conversation.scrollTop = conversation.scrollHeight;
+      }
       let endClip;
       let clipEnded = false;
       const ended = new Promise(resolve => {
         endClip = () => {
           clipEnded = true;
+          clearTimeout(active.watchdog);
           resolve();
         };
       });
-      player.onended = endClip;
-      player.onerror = () => {
-        if (speech !== active || active.player !== player) return;
-        appendPlayButton(entry, 'Try speech again', () => void speak(text, lang, entry));
-        finish('The reply audio could not play.');
+      const failed = () => {
+        if (speech !== active || active.player !== player || clipEnded) return;
+        if (!recovering && !clip.local) {
+          // Never restart an explanation from the top when a later clip fails.
+          void speak(pending, lang, entry, null, '', true);
+        } else {
+          retryButton('The reply audio could not play. Check Sound settings.');
+        }
       };
-      await withDeadline(() => player.play(), 15000,
-        'Audio took too long to start. Please try again.', active.controller.signal);
+      player.onended = endClip;
+      player.onerror = failed;
+      player.onplaying = () => {
+        if (speech !== active || active.player !== player) return;
+        setFace('speaking');
+        const output = $('speaker-output');
+        hint.textContent = output.value ?
+          'Playing through ' + output.selectedOptions[0].textContent.slice(0, 48) :
+          'Playing through the system speaker.';
+        // A browser can stall after play() resolves without emitting error or ended.
+        const monitor = () => {
+          const position = player.currentTime;
+          clearTimeout(active.watchdog);
+          active.watchdog = setTimeout(() => {
+            if (speech !== active || active.player !== player || clipEnded) return;
+            if (player.ended) player.onended();
+            else if (player.currentTime > position) monitor();
+            else failed();
+          }, player.local ? 90000 : 8000);
+        };
+        if (player.local || Number.isFinite(player.currentTime)) monitor();
+      };
+      try {
+        await withDeadline(() => player.play(), 10000, 'Audio took too long to start.', signal);
+      } catch (error) {
+        if (speech !== active) return;
+        if (error.name === 'NotAllowedError') {
+          const blockedUrl = clip.url;
+          const rest = remainder;
+          appendPlayButton(entry, 'Play reply', () => void speak(pending, lang, entry, blockedUrl, rest));
+          finish('Your browser paused audio. Tap Play reply to allow sound.');
+        } else failed();
+        return;
+      }
       if (speech !== active) return;
       if (!remainder) {
         if (clipEnded) finish();
-        else player.onended = () => finish();
+        else player.onended = () => { endClip(); finish(); };
         return;
       }
-      const next = generate(nextPart()).catch(() => null);
-      active.controller.signal.addEventListener('abort', endClip, {once: true});
+      const tail = remainder;
+      const next = generate(nextPart(800)).catch(error => ({error}));
+      signal.addEventListener('abort', endClip, {once: true});
       await ended;
-      active.controller.signal.removeEventListener('abort', endClip);
+      signal.removeEventListener('abort', endClip);
       if (speech !== active) return;
-      setFace('preparing');
-      hint.textContent = 'Preparing my voice…';
-      audioUrl = await next;
+      pending = tail;
+      active.player = null;
+      preparing();
+      clip = await next;
     }
   } catch (error) {
-    if (speech !== active) return;
-    if (error.name === 'NotAllowedError' && active.player) {
-      appendPlayButton(entry, 'Play reply', () => {
-        void speak(text, lang, entry, audioUrl, remainder);
-      });
-      finish('Tap Play reply to hear the answer.');
-      return;
-    }
-    appendPlayButton(entry, 'Try speech again', () => void speak(text, lang, entry));
-    finish(error.message);
+    if (speech === active) retryButton(error.message);
   }
 }
 
@@ -355,7 +435,7 @@ async function requestReply(body, onProgress, signal) {
         }
         pending = pending.slice(newline + 1);
         if (!event || typeof event !== 'object') continue;
-        if (event.error) throw new Error(event.error);
+        if (event.error) throw Object.assign(new Error(event.error), {answerUnavailable: true});
         if (event.reply) return event.reply;
         if (['thinking', 'researching', 'preparing'].includes(event.phase)) {
           onProgress(event.phase);
@@ -395,8 +475,8 @@ async function ask(text, lang) {
     const result = await withDeadline(signal => requestReply({
       text, language: lang, session_id: sessionId, retrieval: $('retrieval').value, history,
       venue_demo: venueDemo,
-      include_audio: config.speech_output.length > 0 || allowPindo(), segmented_audio: true,
-      allow_pindo_voice: allowPindo(),
+      // Show text immediately. Synthesize the exact reply separately with a full voice budget.
+      include_audio: false,
     }, updateProgress, signal), 60000, 'The reply took too long. Please try again.');
     if (typeof result?.reply !== 'string' || !result.reply.trim()) {
       throw new Error('The server sent an unreadable reply. Please try again.');
@@ -404,7 +484,9 @@ async function ask(text, lang) {
     progress.remove();
     if (config.mode === 'live' && !venueDemo &&
         !['live_unavailable', 'source_unavailable', 'language_choice'].includes(result.source_mode)) {
-      history.push({role: 'user', text}, {role: 'model', text: result.reply.slice(0, 1500)});
+      history.push({role: 'user', text}, {
+        role: 'model', text: Array.from(result.reply).slice(0, MAX_QUESTION_LENGTH).join(''),
+      });
       if (history.length > 6) history.splice(0, 2);
     }
     const replyLang = result.language || lang;
@@ -431,20 +513,27 @@ async function ask(text, lang) {
     setPhase('idle');
     hint.textContent = result.source_mode === 'live_unavailable' ?
       'Current information could not be verified.' : readyMessage();
-    if (result.audio_error) {
-      hint.textContent = result.audio_error;
-      appendPlayButton(response, 'Play reply', () => void speak(result.reply, replyLang, response));
-    } else if (result.audio_url) {
-      void speak(result.reply, replyLang, response, result.audio_url, result.remaining_speech);
-    } else if (result.audio_url === undefined) {
-      // Compatible with earlier servers during a rolling deployment.
-      void speak(result.reply, replyLang, response);
-    }
+    void speak(result.reply, replyLang, response, result.audio_url, result.remaining_speech);
     return true;
   } catch (error) {
     progress.remove();
-    bubble('Could not answer. ' + error.message);
+    const failed = bubble('Could not answer. ' + error.message);
     setPhase('idle', 'Please try again.');
+    if (config.mode === 'live' && (error.answerUnavailable || error.status === 503 ||
+        error.status === 504 || error.name === 'TimeoutError')) {
+      const spokenLang = lang === 'auto' ?
+        (lastSpeechLanguage === 'en' || /^(who|what|how|where|when|can|please|why)\b/i.test(text) ? 'en' : 'rw') : lang;
+      const message = spokenLang === 'rw' ?
+        'Ubu sinshoboye kugusubiza. Ongera ugerageze mu kanya.' :
+        "I can't answer right now. Please try again in a moment.";
+      failed.textContent = message;
+      failed.lang = spokenLang;
+      const detail = document.createElement('small');
+      detail.textContent = error.message;
+      failed.append(detail);
+      // Pindo voices a clear status, never a fabricated answer or the visitor's question.
+      void speak(message, spokenLang, failed, null, '', spokenLang === 'rw' && allowPindo());
+    }
     return false;
   } finally {
     clearTimeout(timer);
@@ -460,6 +549,7 @@ $('chat-form').addEventListener('submit', event => {
     return;
   }
   prompt.value = '';
+  playback?.prime();
   void ask(text, language.value).then(answered => {
     if (!answered && !prompt.value) prompt.value = text;
   });
@@ -619,7 +709,8 @@ async function transcribe(capture) {
       method: 'POST', body: form, signal,
     }), 60000, 'Speech recognition took too long. Please try again.');
     lastSpeechLanguage = result.detected_language || null;
-    if (result.needs_confirmation) {
+    if (result.needs_confirmation &&
+        (!$('review-voice').checked || !result.text?.trim() || result.detected_language === 'other')) {
       const lang = result.detected_language === 'rw' || capture.lang === 'rw' ? 'rw' : 'en';
       const message = result.detected_language === 'other' ?
         (lang === 'rw' ? "Wavuga mu Kinyarwanda cyangwa mu Cyongereza?" :
@@ -655,6 +746,30 @@ async function transcribe(capture) {
       setPhase('idle', 'No speech recognized. Try recording again.');
       return;
     }
+    if ($('review-voice').checked && Array.from(text).length <= MAX_QUESTION_LENGTH) {
+      const review = () => {
+        if (phase !== 'idle') return;
+        if (prompt.value.trim()) {
+          hint.textContent = 'Send or clear your draft before loading the transcript.';
+          return;
+        }
+        prompt.value = text;
+        prompt.focus();
+        hint.textContent = 'Edit what I heard, then press Send for a spoken reply.';
+      };
+      setPhase('idle');
+      if (prompt.value.trim()) {
+        const entry = bubble(text, 'user', capture.lang === 'auto' ? undefined : capture.lang);
+        const button = document.createElement('button');
+        button.className = 'replay';
+        button.type = 'button';
+        button.textContent = 'Use transcript';
+        button.addEventListener('click', review);
+        entry.append(button);
+        hint.textContent = 'Your draft is still here. Use the transcript when ready.';
+      } else review();
+      return;
+    }
     if (Array.from(text).length > MAX_QUESTION_LENGTH) {
       if (!prompt.value) {
         prompt.value = text;
@@ -684,6 +799,7 @@ record.addEventListener('click', async () => {
     return;
   }
   if (!config || phase !== 'idle' || record.disabled) return;
+  playback?.prime();
   const lang = language.value;
   setPhase('opening', 'Opening microphone…');
   stopSpeech();

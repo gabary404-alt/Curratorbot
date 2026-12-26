@@ -51,6 +51,26 @@ def voice_session(monkeypatch, wav_clip):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("language", "allowed", "pindo"), [
+    ("rw", True, True), ("rw", False, False), ("en", True, False),
+])
+async def test_corrupt_clip_recovery_honors_language_and_permission(
+    voice_session, language, allowed, pindo,
+):
+    async with voice_session() as (client, calls):
+        response = await client.post("/api/speech/synthesize", json={
+            "text": "Muraho!", "language": language, "allow_pindo_voice": allowed,
+            "prefer_pindo_voice": True,
+        })
+    if pindo:
+        assert response.json()["provider"] == "pindo"
+        assert [str(req.url) for req in calls] == [PINDO_URL, MEDIA_URL]
+    else:
+        assert response.status_code == 503
+        assert [req.url.host for req in calls] == ["generativelanguage.googleapis.com"]
+
+
+@pytest.mark.asyncio
 async def test_opted_in_kinyarwanda_synthesis_falls_back_to_public_pindo(voice_session, wav_clip):
     async with voice_session() as (client, calls):
         response = await client.post("/api/speech/synthesize", json={

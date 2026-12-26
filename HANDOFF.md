@@ -1,68 +1,52 @@
-# Nshuti · Session 3 release handoff · 26 December 2026
+# Nshuti · Voice reliability and hardware handoff · 26 December 2026
 
-**Stationary team demo. Physical audio routing, natural speech and motion still need bench tests.**
-Use [the team site](https://currator-bot.vercel.app) with the existing private demo password
-and username `currator`. On Windows use **Start Nshuti.cmd** for the local build. See
-[one-minute demo](README.md#a-one-minute-team-demo). Never share credentials in the repository.
+**Stationary demo. Hardware and native-speaker acceptance are outstanding.**
+[Team site](https://currator-bot.vercel.app/) · [Two-page guide](docs/Nshuti-team-guide.pdf) ·
+[Hardware test](docs/ACCEPTANCE.md#audio-rehearsal-at-the-event)
 
-[Printable guide with QR code](docs/Nshuti-team-guide.pdf) · [Production source](https://github.com/gabary404-alt/Curratorbot/commit/750745bb7fb5a3fd43736d6d370ae9b1eb35260d) · [Passing GitHub checks](https://github.com/gabary404-alt/Curratorbot/actions/runs/51936682831)
+## Start here
 
-## Verified release
+- Check the five-hour meter, stop at 18% remaining and run `git status -sb` and
+  `git rev-parse HEAD`. Work is on [fixes/presentation](https://github.com/gabary404-alt/Curratorbot/tree/fixes/presentation).
+  Check GitHub Actions and compare the Ready production SHA against the release commit.
+  Main is separate. The owner authorized this tested revision on the existing protected site.
+- Baseline `c56b5b4` included the Session 3 guide. Earlier production `750745b` passed
+  signed-in Gemini speech and reasoning checks. Do not use that result to certify a new build.
+  Use username `currator` with the private demo password. Never log or commit credentials.
+  Development settings live in `%LOCALAPPDATA%\CurratorBot\.env`. Free-tier only.
+- Local Windows launcher **Start Nshuti.cmd** disables motion and paid search.
+  Keep motors disconnected. Choose the computer mic and robot USB or Bluetooth speaker.
+  Test sound after opening the site. The optional USB serial bridge is separate from audio.
 
-- Vercel built preview and production from `750745b` and assigned the team domain.
-  All four public interface files matched GitHub. Signed-out requests to the homepage and
-  status API returned HTTP 401 with a password prompt. Verify signed-in voice with the
-  existing password privately before the event. A later Gemini live arithmetic request
-  returned 503 after 26 seconds. When Gemini is unavailable, use Venue demo with the
-  optional Pindo voice. General reasoning still needs Gemini.
-- A local full Chrome turn with a synthetic microphone used live Gemini and Pindo.
-  Automatic stop, transcript, answer, complete voice playback and New chat passed in
-  12.8 seconds from microphone tap to playback completion. Pindo alone spoke the
-  venue directions in a separate rehearsal. Four more labeled read-speech clips
-  had 7 edits in 113 words. Combined with Session 2 that is 36/466, or 7.7%.
-- Local outputs in `dist/session-3` include voice samples and a wheel matching 23 source
-  files. Its SHA-256 starts with `d67bec1df1e8746c`. Audio and secrets stay out of Git.
+## Changes and evidence
 
-## Resume without repeating the audit
+- Reproduced missing audio, failed loads and no recovery after a playback stall. Text now
+  appears before separate synthesis. A user gesture primes playback. A failed clip gets
+  one recovery, Stop cancels stale audio and explicit speaker selection stays in force.
+- The browser enables Pindo voice backup for Kinyarwanda by default, with a visible opt-out.
+  It receives answer text, never generates the reasoning. Five exact synthetic lines
+  (RW introduction and RW/EN venue directions and staff help) use the packaged WAVs.
+  The site or local server must still be reachable. No visitor recordings belong in Git.
+- Enable transcript review in Sound settings to edit speech before sending. Public Pindo
+  read-speech checks across 22 Afrivoice clips had 45 edits / 586 words, about 7.7%.
+  On the last four, Pindo had 9/120 and Gemini 45/120. Small sample, not conversational
+  accuracy. [Sample](https://huggingface.co/datasets/badrex/kinyarwanda-speech-sample) ·
+  [Digital Umuganda, CC BY 4.0](https://huggingface.co/datasets/DigitalUmuganda/Afrivoice_Kinyarwanda).
+- Gemini TTS returned HTTP 429 during this session. Free calls stopped for that provider.
+  With Gemini disabled, Chrome completed a synthetic microphone turn in 8.9 s, typed
+  Kinyarwanda through live Pindo and English venue speech via a prepared clip.
+  Four simulated viewport widths (320, 390, 768 and 1366 px) and a transcript edit passed.
+- 180 pytest cases, 28 console, 7 device, 5 playback and 8 simulated motion checks passed.
+  Includes 200 consecutive mocked browser replies and 104 turns per API session style.
+  The model gets six recent messages. The UI log lasts until New chat.
+  Windows Python 3.12, Node 24, pip check passed. Wheel in `dist/session-4` matched 30 files,
+  SHA-256 prefix `5a4652b6dfe54b82`. Starlette warns about HTTPX. Older style findings remain.
+- For a fresh build run the [verification commands](README.md#verify-before-rehearsal).
+  On Windows use a fresh pytest temp directory with loopback available for asyncio.
 
-- Check `git status -sb`, `git rev-parse HEAD` and the five-hour meter. Stop at 18% remaining.
-  Release branch [fixes/presentation](https://github.com/gabary404-alt/Curratorbot/tree/fixes/presentation)
-  includes Sessions 1–3 on top of `00edf45`. Main stays separate. Compare the latest app commit (`git log -1 -- src`)
-  to production. The guide and handoff follow in a documentation-only commit.
-  The owner approved deploying this tested revision to existing protected production.
-- Software is bilingual. Auto routes English and Kinyarwanda, asks for review on uncertain
-  speech and keeps the detected language for numbers. **Venue demo** has prepared fictional
-  directions and a referral to reception. **New chat** exits and clears visitor history.
-- Choose the computer microphone and robot USB speaker in **Sound settings**. A paired
-  Bluetooth speaker also works. Test the Kinyarwanda greeting and check only the robot speaks.
-  The Pindo voice backup is optional and shares reply text. Free-tier only. Stop at rate limits.
-- Local development key lives outside the project in `%LOCALAPPDATA%\CurratorBot\.env`.
-  Keep it private. Vercel uses separate production secrets. Previews may lack live speech.
-  The launcher and hosted app disable motion. The audio link is separate from USB control.
+## Remaining
 
-## Evidence and limits
-
-- Session 1 covered the 25 reported defects. Hero's 211 separate checks were unavailable.
-  Session 2 measured Pindo on 14 [sample clips](https://huggingface.co/datasets/badrex/kinyarwanda-speech-sample)
-  from [Digital Umuganda, CC BY 4.0](https://huggingface.co/datasets/DigitalUmuganda/Afrivoice_Kinyarwanda).
-  29 edits in 353 words (8.2% word error on read speech). Slow news feeds can time out.
-- Session 3 local live Gemini and Pindo tests passed with synthetic speech. Greeting recognition
-  took 3.59 s and the spoken answer 2.66 s. Live Gemini gave the correct sample directions
-  and English arithmetic. Pindo normalized an ordinal to “1” on playback. English speech
-  came back as “3 + 5 = 8”. These checks cannot certify natural pronunciation.
-- Windows Python 3.12, Node 24. Passed 171 pytest cases, 20 console checks, 7 device checks,
-  8 simulated movement scenarios and pip check. Headless Chrome used simulated audio devices
-  at 320, 390, 768 and 1366 px. USB tests cover a truncated Drive followed by Stop.
-  Ruff has 41 style findings (line length/imports) and Starlette warns about HTTPX.
-  Run `python -m pytest -q`, `node tests/console.cjs`, `node tests/devices.cjs`,
-  `python -m currator.simulate`. Windows asyncio needs loopback and a fresh pytest temp folder.
-
-## Before connecting real hardware
-
-1. Ask fluent speakers to try accents, names, numbers, mixed speech, interruptions, noise and
-   event Wi-Fi. Record latency and corrections in the [acceptance checklist](docs/ACCEPTANCE.md).
-2. Confirm board and firmware. With motor power disconnected, install the serial extra,
-   run **Check Robot USB.cmd**, then choose the controller's COM port. It only reads telemetry.
-3. Verify the [USB protocol](docs/HARDWARE_CONTRACT.md), strict frame rejection, Stop,
-   independent E-stop, watchdog, bumper and reconnection with the hardware team.
-   No physical movement or paid calls are authorized by these checks.
+Check free quota before testing an unscripted Gemini reply. At the venue test ten turns
+with a fluent speaker, crowd noise, actual hardware and event Wi-Fi. Verify speaker-only
+routing, disconnect and reconnect. Do not enable motion. Controller firmware, serial Stop,
+watchdog and E-stop require separate physical acceptance under the [contract](docs/HARDWARE_CONTRACT.md).

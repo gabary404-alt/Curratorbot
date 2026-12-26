@@ -2,6 +2,9 @@
 
 Kinyarwanda-first voice assistant for the Currator wheeled robot demo. The software runs on a laptop before the robot arrives.
 
+[Open the protected Nshuti site](https://currator-bot.vercel.app/) ·
+[Print the team guide and hardware checklist](docs/Nshuti-team-guide.pdf)
+
 ## Stationary presentation on Windows
 
 After the Python environment is installed, double-click **Start Nshuti.cmd**. Leave the
@@ -34,15 +37,44 @@ changing it. A successful health check alone does not prove the upstream service
    This is a fictional venue with prepared answers. No real staff are contacted.
 3. Switch to English. Ask **Where is the exhibition?** and **Who can help me?**
    Choose **New chat** to exit. Ordinary conversations have no access to this venue.
-4. If recognition is uncertain, review and edit the words before sending. If sound
-   fails, check the selected output and use **Play reply**. Keep a keyboard available.
+4. In **Sound settings** turn on **Review each transcript before sending** if the room
+   is noisy. Correct names and numbers, then press Send. Typed questions also get speech.
+   Use **Play reply** when the browser requires another gesture to permit sound.
+
+### What to install inside the robot
+
+For a stationary demo, keep the processor and microphone in the laptop. Put one speaker
+system in the robot. Neither a controller nor a second computer is required for speech.
+
+| Setup | Parts and space | Connection |
+| --- | --- | --- |
+| Recommended wired | One [Creative Pebble V3 set](https://us.creative.com/p/speakers/creative-pebble-v3). Two speakers, each 123 × 120 × 118 mm (height × width × depth). | Connect the 1.2 m USB-C audio and power lead to the laptop. The two speakers have a 1.35 m link. Choose USB input. Use a data-capable adapter for USB-A. |
+| Compact wireless | One [JBL Go 4](https://support.jbl.com/on/demandware.static/-/Sites-masterCatalog_Harman/default/dw16166dbc/pdfs/JBL%20Go%204_%20Specsheet_EN.pdf), 94.3 × 75.7 × 42.2 mm (width × height × depth). | Charge before use. Use its Bluetooth button, then [pair in Windows](https://support.microsoft.com/en-us/windows/hardware/bluetooth/pair-a-bluetooth-device-in-windows). Sound travels over Bluetooth. |
+
+Fit the real unit before printing. Include a removable cradle, straps, an unobstructed
+grille and room for plugs, buttons and cable bends. Keep the volume control reachable.
+In Windows **Settings → System → Sound**, select the laptop microphone and speaker in
+the robot. Repeat both selections in Chrome or Edge. Verify sound from the back row.
+After unplugging or re-pairing, select the output again and repeat the speaker test.
+If an explicit speaker is lost, playback stops. Using the system default instead follows
+Windows routing, which can change when devices disconnect. Check the physical output.
 
 For the separate USB controller test, install the serial extra and follow the
 [bench check](docs/HARDWARE_CONTRACT.md#first-usb-bench-check) with motor power disconnected.
 
-**Optional voice backup.** In Sound settings, enable Pindo only if it may receive reply
-text. It uses a different voice for Kinyarwanda when Gemini speech fails or is absent.
-The public service is rate limited. This option does not replace Gemini for reasoning.
+**Automatic voice backup.** The browser displays text first, then requests the same
+words as audio. It uses five bundled synthetic clips for the exact Kinyarwanda introduction
+and the two venue answers in each language. The site or local server must still be reachable.
+The clips were generated through Nshuti's Gemini voice service using fixed public sentences.
+No visitor recordings are bundled. If you change these sentences, update the clips and tests.
+
+For other Kinyarwanda replies, the browser enables **Automatic Pindo voice backup**
+by default. Turn it off before use if Pindo must not receive reply text. Pindo speaks
+in a different voice when Gemini speech fails or is absent. Recognition uses separate
+provider settings. An installed matching browser voice can be used with system output.
+It cannot target an explicitly selected robot speaker, so the app skips it in that case.
+The public service is rate limited. Pindo can read an answer or an outage notice.
+It cannot replace Gemini for open-ended reasoning.
 In the API, explicitly pass `allow_pindo_voice: true` on chat with `include_audio: true`
 or on synthesis. Use segmented playback for long answers. Prepared replies are labeled.
 Do not enable movement based on the audio check. See [hardware acceptance](docs/HARDWARE_CONTRACT.md).
@@ -79,7 +111,7 @@ and plays the prepared reply using Currator’s voice when a Gemini key is confi
 **“Urakoze”** next. For English, select English and type **“What's your name?”**.
 Check the speaker volume.
 
-Pindo's public endpoints require internet access and are rate-limited by IP. Rehearsal conversations and Pindo transcription work without a key. For voice output use a Gemini key or opt into the Kinyarwanda-only Pindo backup. The robot's movement controls are separate from this screen.
+Pindo's public endpoints require internet access and are rate-limited by IP. Rehearsal conversations and Pindo transcription work without a key. The robot's movement controls are separate from this screen.
 
 ## Optional offline English recognition
 
@@ -113,6 +145,8 @@ For public rehearsal, remove both credentials. Keep hardware on the local server
 - Local API calls without a session ID are independent. A client that wants server memory
   should supply a unique random `session_id` for each conversation. Use one server process
   for this in-memory feature. The browser and hosted clients send their own recent history.
+  The model uses up to six recent messages (three exchanges). Earlier messages stay visible
+  until New chat. A long display log does not give the model unlimited memory.
 - The console records up to 30 seconds. Local English allows 31 seconds for codec timing
   and rejects longer input. Edit transcripts over 1,500 characters before sending.
 - The console can discard silence when audio monitoring is available. With monitoring
@@ -129,6 +163,9 @@ For public rehearsal, remove both credentials. Keep hardware on the local server
 ```bash
 python -m pip install -e '.[dev]'
 python -m pytest -q
+node tests/console.cjs
+node tests/devices.cjs
+node tests/playback.cjs
 python -m currator.simulate
 python -m currator.smoke
 ```
@@ -155,7 +192,7 @@ requests. A public website and web hosting are unnecessary for this setup.
 For a voice turn, the microphone sends a recording to the local server. Pindo transcribes
 Kinyarwanda. English uses the configured local Vosk model or Gemini. Gemini prepares the
 open-ended reply and the app can retrieve Wikimedia evidence for general factual questions.
-The console displays the answer and uses the same Currator voice for Kinyarwanda and English. The live providers need internet access.
+The console shows the reply first and automatically starts voice. Fixed demo audio can play without speech providers. The live providers need internet access.
 
 On the proposed hardware setup, one USB data cable connects the computer to the ESP32.
 The operator's movement controls use a separate channel from conversation. The ESP32 runs the
