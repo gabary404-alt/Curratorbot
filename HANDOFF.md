@@ -5,12 +5,30 @@ Use [the team site](https://currator-bot.vercel.app) with the existing private d
 and username `currator`. On Windows use **Start Nshuti.cmd** for the local build. See
 [one-minute demo](README.md#a-one-minute-team-demo). Never share credentials in the repository.
 
+[Printable guide with QR code](docs/Nshuti-team-guide.pdf) · [Production source](https://github.com/gabary404-alt/Curratorbot/commit/750745bb7fb5a3fd43736d6d370ae9b1eb35260d) · [Passing GitHub checks](https://github.com/gabary404-alt/Curratorbot/actions/runs/51936682831)
+
+## Verified release
+
+- Vercel built preview and production from `750745b` and assigned the team domain.
+  All four public interface files matched GitHub. Signed-out requests to the homepage and
+  status API returned HTTP 401 with a password prompt. Verify signed-in voice with the
+  existing password privately before the event. A later Gemini live arithmetic request
+  returned 503 after 26 seconds. When Gemini is unavailable, use Venue demo with the
+  optional Pindo voice. General reasoning still needs Gemini.
+- A local full Chrome turn with a synthetic microphone used live Gemini and Pindo.
+  Automatic stop, transcript, answer, complete voice playback and New chat passed in
+  12.8 seconds from microphone tap to playback completion. Pindo alone spoke the
+  venue directions in a separate rehearsal. Four more labeled read-speech clips
+  had 7 edits in 113 words. Combined with Session 2 that is 36/466, or 7.7%.
+- Local outputs in `dist/session-3` include voice samples and a wheel matching 23 source
+  files. Its SHA-256 starts with `d67bec1df1e8746c`. Audio and secrets stay out of Git.
+
 ## Resume without repeating the audit
 
 - Check `git status -sb`, `git rev-parse HEAD` and the five-hour meter. Stop at 18% remaining.
   Release branch [fixes/presentation](https://github.com/gabary404-alt/Curratorbot/tree/fixes/presentation)
-  includes Sessions 1–3 on top of `00edf45`. Main stays separate. Compare the branch SHA with
-  the Ready production deployment on Vercel and check the alias before rehearsing.
+  includes Sessions 1–3 on top of `00edf45`. Main stays separate. Compare the latest app commit (`git log -1 -- src`)
+  to production. The guide and handoff follow in a documentation-only commit.
   The owner approved deploying this tested revision to existing protected production.
 - Software is bilingual. Auto routes English and Kinyarwanda, asks for review on uncertain
   speech and keeps the detected language for numbers. **Venue demo** has prepared fictional
