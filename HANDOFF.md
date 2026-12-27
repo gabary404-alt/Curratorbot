@@ -8,18 +8,40 @@
 
 - Check the five-hour meter, stop at 18% remaining and run `git status -sb` and
   `git rev-parse HEAD`. Work is on [fixes/presentation](https://github.com/gabary404-alt/Curratorbot/tree/fixes/presentation).
-  Check GitHub Actions and compare the Ready production SHA against the release commit.
-  Main is separate. The owner authorized this tested revision on the existing protected site.
-- Baseline production `db1e93e`. This revision is titled **Start Nshuti speech sooner
-  and keep delayed replies playing**. Verify the exact SHA via Vercel and GitHub.
-  Release timing and production results are separate from the local measurements below.
+  Main is separate. The approved application revision
+  [7fc9fe5](https://github.com/gabary404-alt/Curratorbot/commit/7fc9fe5782204d6b170900f9dac52a303b6089c5)
+  passed [CI](https://github.com/gabary404-alt/Curratorbot/actions/runs/52128627618).
+  Vercel reported Ready on the team domain. The next commit records this handoff only.
+  Compare production with the application SHA when resuming. Previous build was `db1e93e`.
   Use username `currator` with the private demo password. Never log or commit credentials.
   Development settings live in `%LOCALAPPDATA%\CurratorBot\.env`. Free-tier only.
 - Local Windows launcher **Start Nshuti.cmd** disables motion and paid search.
   Keep motors disconnected. Choose the computer mic and robot USB or Bluetooth speaker.
   Test sound after opening the site. The optional USB serial bridge is separate from audio.
 
-## Changes and evidence
+## Production timing on 27 December
+
+Measured in muted Chrome against the protected site. Time starts on Send or the last
+detected speech and ends at the first non-silent sample scheduled for playback. These
+are individual checks, with a synthetic microphone and no physical speaker latency.
+
+| Check | First words |
+| --- | --- |
+| Typed Witwa nde? as soon as the controls became ready | 0.55 s |
+| Six warmed typed questions in Kinyarwanda and English | 0.03–0.12 s |
+| Spoken Witwa nde? with Kinyarwanda selected | 2.61 s |
+| Same recording with Auto | 3.64 s |
+| Open-ended question about trees, free Gemini text and explicitly selected Pindo voice | 7.42 s |
+
+Text for the last question arrived in 1.07 s. All ten clips were ready after 8.24 s in
+one fresh tab. Open the site ten seconds early. The browser had no installed English
+voice. Its device fallback was tested with a simulated voice. The password challenge
+covered the page, status and audio. All ten WAVs and the static files matched Git.
+Motion was disabled with mock transport. Bilingual streamed chat and the calendar
+check passed. The original question about 2026 is unknown, so exact reproduction
+remains unverified.
+
+## Implementation and local checks
 
 - Warm ten exact public WAVs on startup. Exact standalone introductions, greetings
   and short questions can skip chat generation. Reuse at most four small clips in the
@@ -56,7 +78,7 @@
 
 ## Remaining
 
-Check free quota before testing an unscripted Gemini reply. At the venue test ten turns
+Check free Gemini speech quota before testing a fresh Gemini voice. At the venue test ten turns
 with a fluent speaker, crowd noise, actual hardware and event Wi-Fi. Verify speaker-only
 routing, disconnect and reconnect. Do not enable motion. Controller firmware, serial Stop,
 watchdog and E-stop require separate physical acceptance under the [contract](docs/HARDWARE_CONTRACT.md).
