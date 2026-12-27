@@ -110,11 +110,49 @@ async def definition_during_outage(text, language, client, user_agent):
     return None
 
 
+def calendar_reply(text: str, language: str) -> tuple[str, str] | None:
+    """Answer exact local calendar questions without a search or model cutoff."""
+    question = " ".join(re.findall(r"\w+", text.casefold()))
+    now = datetime.now(timezone(timedelta(hours=2)))
+    if language in ("en", "auto"):
+        if question in {"what year is it", "what year is it now", "what is the current year"}:
+            return f"It's {now.year} in Rwanda.", "en"
+        if question in {"what is today s date", "what s today s date", "what is the date today",
+                        "what date is it today", "what is the date in rwanda"}:
+            return f"Today in Rwanda is {now.day} {now.strftime('%B %Y')}.", "en"
+    if language in ("rw", "auto"):
+        if question in {"turi mu wuhe mwaka", "ubu turi mu wuhe mwaka", "ni uwuhe mwaka"}:
+            return f"Turi mu mwaka wa {now.year}.", "rw"
+        if question in {"uyu munsi ni tariki ya kangahe", "uyu munsi ni itariki ya kangahe",
+                        "uyu munsi ni ku yihe tariki"}:
+            return f"Uyu munsi ni tariki ya {now.day} z'ukwezi kwa {now.month}, {now.year}.", "rw"
+    return None
+
+
+def cutoff_reply(text: str) -> bool:
+    return matches_phrase(text.replace("’", "'"), (
+        "i do not have access to live information", "i don't have access to live information",
+        "i don't have access to real-time", "i do not have access to real-time",
+        "my knowledge cutoff", "my knowledge cut off", "my training data only goes",
+        "i can't access live information", "i cannot access live information",
+    ))
+
+
+def explicit_news_request(text: str) -> bool:
+    """Protect explicit news requests if the automatic planner tries a direct reply."""
+    return needs_current_info(text) and matches_phrase(text, (
+        "latest news", "today's news", "today’s news", "news today", "news about",
+        "current events", "current president", "what is happening", "what's happening",
+        "amakuru mashya", "amakuru agezweho", "amakuru y'uyu munsi", "amakuru y’uyu munsi",
+        "perezida w'u rwanda ubu", "perezida w’u rwanda ubu",
+    ))
+
+
 def needs_current_info(text: str) -> bool:
     triggers = (
         "today", "tomorrow", "now", "latest", "current", "weather", "news",
         "president", "prime minister", "price", "2026", "2027", "this week",
-        "uyu munsi", "ubu", "amakuru mashya", "ikirere", "perezida",
+        "uyu munsi", "ubu", "amakuru mashya", "amakuru agezweho", "ikirere", "perezida",
         "minisitiri w'intebe", "minisitiri w’intebe", "ikiguzi",
     )
     if not matches_phrase(text, triggers):

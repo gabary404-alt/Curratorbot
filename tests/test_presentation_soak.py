@@ -134,7 +134,9 @@ def test_presentation_chat_and_voice_soak(monkeypatch, wav_clip, browser_history
             })
             assert spoken.status_code == 200
             result = spoken.json()
-            fallback = session == "presenter" and index == 81
+            # 81 gets a quota rejection. 82 skips another rejected call. Successful
+            # English synthesis at 83 restores Gemini for the next Kinyarwanda turn.
+            fallback = session == "presenter" and index in (81, 82)
             assert result["provider"] == ("pindo" if fallback else "currator")
         elif session == "presenter" and index == 81:
             assert result["audio_error"] and result["audio_url"] is None

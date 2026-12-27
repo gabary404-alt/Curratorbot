@@ -11,6 +11,11 @@ dist/
 build/
 *.wav
 !src/currator/demo_audio/name-rw.wav
+!src/currator/demo_audio/name-en.wav
+!src/currator/demo_audio/can-rw.wav
+!src/currator/demo_audio/hello-en.wav
+!src/currator/demo_audio/hello-rw.wav
+!src/currator/demo_audio/thanks-rw.wav
 !src/currator/demo_audio/room-rw.wav
 !src/currator/demo_audio/room-en.wav
 !src/currator/demo_audio/help-rw.wav

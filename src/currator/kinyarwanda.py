@@ -4,7 +4,6 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
-
 _PLACE_NAMES = frozenset({
     "rwanda", "kigali", "nyarugenge", "gasabo", "kicukiro", "bugesera", "gatsibo", "kayonza",
     "kirehe", "ngoma", "nyagatare", "rwamagana", "burera", "gakenke", "gicumbi", "musanze",
@@ -75,6 +74,7 @@ SPEAKING_GUIDANCE = """
 When replying in Kinyarwanda, write directly in natural contemporary Kinyarwanda.
 Use concord across nouns, descriptors, demonstratives and verbs. For example:
 umwana muto arakina; abana bato barakina; igitabo gishya; ibitabo bishya.
+Ibiti bitanga umwuka mwiza.
 Use standard written word boundaries and apostrophes, such as n'igitabo and by'u Rwanda.
 Match the visitor's register. Greet a group with “Muraho neza” and avoid repeating greetings
 after the opener. Use warm everyday wording, with short sentences and natural pauses. Avoid

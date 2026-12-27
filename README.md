@@ -62,21 +62,44 @@ Windows routing, which can change when devices disconnect. Check the physical ou
 For the separate USB controller test, install the serial extra and follow the
 [bench check](docs/HARDWARE_CONTRACT.md#first-usb-bench-check) with motor power disconnected.
 
-**Automatic voice backup.** The browser displays text first, then requests the same
-words as audio. It uses five bundled synthetic clips for the exact Kinyarwanda introduction
-and the two venue answers in each language. The site or local server must still be reachable.
-The clips were generated through Nshuti's Gemini voice service using fixed public sentences.
-No visitor recordings are bundled. If you change these sentences, update the clips and tests.
+**Fast speech for the presentation.** Open the site before the first visitor. In Sound
+settings, test the robot speaker. Select Kinyarwanda for a Kinyarwanda discussion to
+skip automatic language detection. Use Auto when switching between languages.
+Typed and spoken questions both play the answer automatically when the browser permits.
+A pause of about 0.7 seconds ends a spoken turn after enough voiced audio.
 
-For other Kinyarwanda replies, the browser enables **Automatic Pindo voice backup**
-by default. Turn it off before use if Pindo must not receive reply text. Pindo speaks
-in a different voice when Gemini speech fails or is absent. Recognition uses separate
-provider settings. An installed matching browser voice can be used with system output.
-It cannot target an explicitly selected robot speaker, so the app skips it in that case.
-The public service is rate limited. Pindo can read an answer or an outage notice.
-It cannot replace Gemini for open-ended reasoning.
+The browser can answer exact standalone greetings and introductions locally after
+connecting. It warms ten fixed synthetic WAVs when data saving is off. These include
+greetings, introductions, directions and staff help in both languages, plus Kinyarwanda
+thanks and capabilities. The clips were generated with Gemini using public sentences.
+No visitor recordings are bundled. Update the WAVs and tests if those sentences change.
+The browser reuses up to four small, already-played audio clips for identical answers
+in the current conversation. New chat and changing the backup setting clear this cache.
+
+**Automatic voice backup.** With System speaker selected, Nshuti can use a matching
+installed voice immediately. To play it through the robot, make the robot your default
+Windows output first. With a specific speaker selected, Nshuti skips device voices
+that cannot target that speaker. An explicit selection prevents silent rerouting.
+
+For online Kinyarwanda speech the browser enables **Automatic Pindo voice backup**
+by default. Turn it off before use if Pindo must not receive reply text. When Gemini
+voice fails or takes over 0.8 seconds, Pindo can also receive the reply. The first
+valid audio plays. Pindo can sound different. After a Gemini voice quota rejection,
+eligible requests can skip Gemini for up to a minute on that server. Recognition uses
+separate settings. The public service has rate limits. Pindo can read an answer or an
+outage notice. It cannot replace Gemini for open-ended reasoning.
+
+The 2–3 second target is time to the first words, measured from Send or the last
+voiced microphone sample. It is not a deadline. Dynamic replies need time for the
+model, voice provider and network. Wait for automatic playback or press Stop to cancel.
+For long answers the browser plays the opening segment while preparing the next one.
+If a browser blocks sound, use Play reply once to grant the necessary gesture.
+
 In the API, explicitly pass `allow_pindo_voice: true` on chat with `include_audio: true`
 or on synthesis. Use segmented playback for long answers. Prepared replies are labeled.
+The synthesis endpoint supports an optional `Accept: audio/wav`. The provider name
+appears in `X-Voice-Provider`. JSON remains the default, including error responses.
+Only fixed public sentences have password-protected, privately cacheable clip URLs.
 Do not enable movement based on the audio check. See [hardware acceptance](docs/HARDWARE_CONTRACT.md).
 
 | Mode | Replies | Kinyarwanda speech | English speech |

@@ -20,7 +20,7 @@ let speech = null;
 const history = [];
 let lastSpeechLanguage = null;
 let venueDemo = false;
-const END_OF_TURN_MS = 900;
+const END_OF_TURN_MS = 700;
 const AUDIO_CHECK_MS = 50;
 const MAX_QUESTION_LENGTH = 1500;
 const backup = $('allow-pindo');
@@ -30,9 +30,16 @@ const canSpeak = (lang, text) => config.mode !== 'mock' && (preparedVoice(lang, 
   config.speech_output.includes(lang) ||
   (lang === 'rw' && allowPindo()) || Boolean(playback?.localVoice(lang)));
 const updateBackupNote = () => { $('backup-note').hidden = !allowPindo(); };
-backup.addEventListener('change', updateBackupNote);
+// Keep only a few successfully played clips in this chat. The text answer is
+// always generated normally, so repeated questions still get current answers.
+const recentAudio = new Map();
+backup.addEventListener('change', () => {
+  recentAudio.clear();
+  updateBackupNote();
+});
 
 async function withDeadline(run, duration, message, parentSignal) {
+  if (parentSignal?.aborted) throw new Error('Stopped.');
   const controller = new AbortController();
   let timer;
   let abort;
@@ -130,16 +137,51 @@ async function jsonResponse(response) {
 }
 
 async function api(path, options = {}) {
-  return jsonResponse(await fetch(path, options));
+  const response = await fetch(path, options);
+  if (response.ok && response.headers?.get('content-type')?.startsWith('audio/wav')) {
+    // Keep HTML audio compatibility without sending base64 over the network.
+    const blob = await response.blob();
+    const audio_url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read the voice clip.'));
+      reader.readAsDataURL(blob);
+    });
+    return {audio_url, provider: response.headers.get('x-voice-provider')};
+  }
+  return jsonResponse(response);
 }
 
 function post(path, body, signal) {
   return api(path, {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {'Content-Type': 'application/json', Accept: path === '/api/speech/synthesize' ?
+      'audio/wav, application/json' : 'application/json'},
     body: JSON.stringify(body),
     signal,
   });
+}
+
+// Warm only fixed, public presentation lines. Never prefetch a visitor's answer.
+const preparedLoads = new Map();
+function loadClip(url) {
+  if (!/^\/api\/speech\/prepared\/[a-f0-9]{24}$/.test(url)) return null;
+  if (!preparedLoads.has(url)) {
+    const job = withDeadline(signal => api(url, {signal}), 6000, 'Slow clip.')
+      .then(result => result.audio_url || null)
+      .catch(() => { preparedLoads.delete(url); return null; });
+    preparedLoads.set(url, job);
+  }
+  return preparedLoads.get(url);
+}
+
+function instantAnswer(text, lang) {
+  if (config.mode !== 'live' || venueDemo || $('retrieval').value === 'on') return null;
+  const key = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]+/gu)?.join(' ');
+  const answers = config.short_answers;
+  if (!key || !answers || !Object.hasOwn(answers, key)) return null;
+  const answer = answers[key];
+  return lang === 'auto' || lang === answer.language ? answer : null;
 }
 
 async function loadStatus() {
@@ -151,6 +193,15 @@ async function loadStatus() {
     if (!Object.hasOwn(modes, status.mode) || !Array.isArray(status.speech_input) ||
         !Array.isArray(status.speech_output)) throw new Error('Unexpected status response.');
     config = status;
+    if (!navigator.connection?.saveData) {
+      // Prioritize the greeting and introduction. Leave connections free for chat.
+      const clips = ['rw', 'en'].flatMap(lang => Object.values(config.prepared_urls?.[lang] || {}));
+      const warm = async () => {
+        while (clips.length) await loadClip(clips.shift());
+      };
+      void warm();
+      void warm();
+    }
     backup.disabled = !config.pindo_voice_available;
     updateBackupNote();
     devices?.connect(stopSpeech, config.speech_output.includes('rw') || config.pindo_voice_available ? () => {
@@ -183,7 +234,10 @@ function stopSpeech() {
   const previous = speech;
   speech = null;
   previous?.controller.abort();
-  if (previous) clearTimeout(previous.watchdog);
+  if (previous) {
+    clearTimeout(previous.watchdog);
+    clearTimeout(previous.slowTimer);
+  }
   previous?.player?.pause();
   setFace(phase);
   $('stop-audio').disabled = true;
@@ -215,7 +269,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
     if (config.mode !== 'mock') hint.textContent = 'Voice unavailable. Check Sound settings.';
     return;
   }
-  const active = {controller: new AbortController(), player: null};
+  const active = {controller: new AbortController(), player: null, slowTimer: null};
   speech = active;
   const signal = active.controller.signal;
   $('stop-audio').disabled = false;
@@ -227,6 +281,11 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
   const preparing = () => {
     setFace('preparing');
     hint.textContent = recovering ? 'Recovering speech…' : 'Preparing my voice…';
+    clearTimeout(active.slowTimer);
+    active.slowTimer = setTimeout(() => {
+      if (speech === active) hint.textContent = lang === 'rw' ?
+        'Tegereza gato, ndacyategura igisubizo.' : 'Still preparing audio. It will play automatically.';
+    }, 3000);
   };
 
   // Keep the pending text until its clip ends, even while prefetching the next one.
@@ -236,13 +295,24 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
     if (localOnly) return {local: true, part};
     const usePindo = lang === 'rw' && allowPindo();
     try {
+      const key = JSON.stringify([lang, usePindo, part]);
+      if (!recovering && recentAudio.has(key)) return recentAudio.get(key);
       const prepared = !recovering && Boolean(preparedVoice(lang, part));
+      if (prepared) {
+        const url = await loadClip(config.prepared_urls?.[lang]?.[part]);
+        if (signal.aborted) throw new Error('Stopped.');
+        if (url) return {url, provider: 'prepared', part};
+      }
+      // Device speech only works on system output. Never bypass a chosen robot speaker.
+      if (!prepared && !recovering && playback?.localVoice(lang)) {
+        return {local: true, fast: true, part};
+      }
       if (!prepared && !config.speech_output.includes(lang) && !usePindo) throw new Error('No online voice.');
       const request = () => withDeadline(child => post('/api/speech/synthesize', {
         text: part, language: lang, allow_pindo_voice: usePindo,
         prefer_pindo_voice: usePindo && recovering,
         use_prepared_voice: prepared,
-      }, child), 30000, 'Voice took too long. Please try again.', signal);
+      }, child), 50000, 'Voice took too long. Please try again.', signal);
       let result;
       try {
         result = await request();
@@ -251,10 +321,10 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
         if (signal.aborted || ![502, 504].includes(error.status)) throw error;
         result = await request();
       }
-      if (!result.audio_url) throw new Error('Speech service unavailable.');
-      return {url: result.audio_url, provider: result.provider, part};
+      if (!result.audio_url) throw new Error('No audio arrived. Check Sound settings.');
+      return {url: result.audio_url, provider: result.provider, part, key};
     } catch (error) {
-      if (signal.aborted || !playback?.localVoice(lang)) throw error;
+      if (signal.aborted || recovering || !playback?.localVoice(lang)) throw error;
       localOnly = true;
       return {local: true, part};
     }
@@ -266,7 +336,9 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       for (let i = end - 1; i > 0; i--) {
         if (/\s/.test(chars[i])) { end = i; break; }
       }
-      for (let i = end - 1; i >= Math.floor(end / 2); i--) {
+      // On the first clip, start with a complete thought even if it is short.
+      const earliest = limit === 160 ? 32 : Math.floor(end / 2);
+      for (let i = end - 1; i >= earliest; i--) {
         if (/[.!?]/.test(chars[i]) && /\s/.test(chars[i + 1])) { end = i + 1; break; }
       }
     }
@@ -285,7 +357,8 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       clip = {url: audioUrl, part: text.slice(0, text.length - remainder.length).trimEnd()};
     } else {
       remainder = text;
-      clip = await generate(nextPart(320));
+      // Keep short replies intact, then prepare the rest while the first clip speaks.
+      clip = await generate(nextPart(160));
     }
     while (speech === active) {
       if (clip.error) throw clip.error;
@@ -310,6 +383,12 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       let clipEnded = false;
       const ended = new Promise(resolve => {
         endClip = () => {
+          if (!clipEnded && !signal.aborted && clip.key && clip.url.length < 1000000 &&
+              clip.url.startsWith('data:audio/wav;base64,') &&
+              (clip.provider !== 'pindo' || allowPindo())) {
+            recentAudio.set(clip.key, clip);
+            if (recentAudio.size > 4) recentAudio.delete(recentAudio.keys().next().value);
+          }
           clipEnded = true;
           clearTimeout(active.watchdog);
           resolve();
@@ -317,7 +396,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       });
       const failed = () => {
         if (speech !== active || active.player !== player || clipEnded) return;
-        if (!recovering && !clip.local) {
+        if (!recovering && (!clip.local || clip.fast)) {
           // Never restart an explanation from the top when a later clip fails.
           void speak(pending, lang, entry, null, '', true);
         } else {
@@ -328,6 +407,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       player.onerror = failed;
       player.onplaying = () => {
         if (speech !== active || active.player !== player) return;
+        clearTimeout(active.slowTimer);
         setFace('speaking');
         const output = $('speaker-output');
         hint.textContent = output.value ?
@@ -365,7 +445,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
         return;
       }
       const tail = remainder;
-      const next = generate(nextPart(800)).catch(error => ({error}));
+      const next = generate(nextPart(clip.local ? 160 : 800)).catch(error => ({error}));
       signal.addEventListener('abort', endClip, {once: true});
       await ended;
       signal.removeEventListener('abort', endClip);
@@ -376,7 +456,11 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       clip = await next;
     }
   } catch (error) {
-    if (speech === active) retryButton(error.message);
+    if (speech !== active) return;
+    const deviceTip = lang === 'en' && $('speaker-output').value && error.status === 503;
+    retryButton(deviceTip ?
+      'Set the robot as your computer’s default speaker, then choose system output for an installed English voice.' :
+      error.message);
   }
 }
 
@@ -472,7 +556,7 @@ async function ask(text, lang) {
     progress.textContent = 'Still working on your reply…';
   }, 10000);
   try {
-    const result = await withDeadline(signal => requestReply({
+    const result = instantAnswer(text, lang) || await withDeadline(signal => requestReply({
       text, language: lang, session_id: sessionId, retrieval: $('retrieval').value, history,
       venue_demo: venueDemo,
       // Show text immediately. Synthesize the exact reply separately with a full voice budget.
@@ -585,6 +669,7 @@ $('new-chat').addEventListener('click', () => {
   if (!config || phase !== 'idle') return;
   stopSpeech();
   history.length = 0;
+  recentAudio.clear();
   venueDemo = false;
   updateStarters();
   setPhase('idle');

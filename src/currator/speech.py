@@ -30,6 +30,11 @@ class UpstreamFailure(RuntimeError):
     pass
 
 
+class VoiceRateLimited(UpstreamFailure):
+    """A separate quota from Gemini text and speech recognition."""
+
+
+
 class DetectedSpeech(BaseModel):
     text: str
     language: Literal["rw", "en", "mixed", "other"]
@@ -139,13 +144,15 @@ async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClien
             response = await client.post(
                 "https://generativelanguage.googleapis.com/v1beta/interactions",
                 headers={"x-goog-api-key": settings.gemini_api_key},
-                json=payload, timeout=12,
+                json=payload, timeout=28,
             )
             # Retry only an explicit transient rejection. A lost response may
             # already have consumed quota. The caller's latency budget still applies.
             if attempt or response.status_code not in {500, 502, 503, 504}:
                 break
             await asyncio.sleep(0.35)
+        if response.status_code == 429:
+            raise VoiceRateLimited("The online voice is busy. Try again shortly.")
         response.raise_for_status()
         clips = [
             item["data"] for step in response.json()["steps"]
@@ -154,7 +161,7 @@ async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClien
         ]
         return voice_url(clips)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        raise UpstreamFailure("Nshuti's voice is unavailable. Try playing the reply again.") from exc
+        raise UpstreamFailure("I couldn't load the audio. Your reply is still in chat.") from exc
 
 
 def _read_data(payload: object) -> dict:
@@ -225,7 +232,9 @@ class PindoSpeech:
             )
             resp.raise_for_status()
             transcript = _read_data(resp.json()).get("text")
-            return normalize_spoken_greeting(transcript.strip()) if isinstance(transcript, str) else ""
+            if not isinstance(transcript, str):
+                return ""
+            return normalize_spoken_greeting(transcript.strip())
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429:
                 raise UpstreamFailure("Pindo rate limit reached. Try again shortly.") from exc
@@ -264,7 +273,7 @@ class PindoSpeech:
         try:
             for attempt in range(2):
                 resp = await self.client.post(
-                    self.endpoint("tts", "rw"), headers=self.headers, json=body, timeout=20,
+                    self.endpoint("tts", "rw"), headers=self.headers, json=body, timeout=28,
                 )
                 if resp.status_code not in {500, 502, 503, 504} or attempt == 1:
                     break
@@ -281,7 +290,8 @@ class PindoSpeech:
 
 
 async def transcribe_english_gemini(
-    raw: bytes, mime: str, settings: Settings, client: httpx.AsyncClient, *, automatic: bool = False,
+    raw: bytes, mime: str, settings: Settings, client: httpx.AsyncClient,
+    *, automatic: bool = False,
 ) -> str:
     """English ASR with Gemini's audio input; validated independently in live mode."""
     if not settings.gemini_api_key:
@@ -295,7 +305,8 @@ async def transcribe_english_gemini(
         "contents": [{"parts": [
             {"text": (
                 LISTENING_GUIDANCE
-                if automatic else "Transcribe this English speech verbatim. Return ONLY the transcript."
+                if automatic else
+                "Transcribe this English speech verbatim. Return ONLY the transcript."
             )},
             {"inline_data": {"mime_type": mime, "data": audio}},
         ]}],
@@ -320,4 +331,6 @@ async def transcribe_english_gemini(
         raise UpstreamFailure(failure_message(exc, "speech recognition")) from exc
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("Gemini speech unreadable response error=%s", type(exc).__name__)
-        raise UpstreamFailure("Gemini returned an unreadable transcript. Please try again.") from exc
+        raise UpstreamFailure(
+            "Gemini returned an unreadable transcript. Please try again."
+        ) from exc

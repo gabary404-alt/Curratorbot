@@ -81,7 +81,8 @@ const environment = {
   setInterval(callback) { sampleAudio = callback; return 1; },
   clearInterval() { sampleAudio = null; },
   performance: {now: () => clock},
-  window: {MediaRecorder: Recorder, speechSynthesis: {
+  window: {NshutiPlayback: {prime() {}, player() {}, localVoice() {}},
+    MediaRecorder: Recorder, speechSynthesis: {
     cancel() {}, getVoices: () => [{lang: 'en-US'}],
     speak(utterance) { utterances.push(utterance); utterance.onstart?.(); },
   }},
@@ -111,6 +112,14 @@ const expire = delay => {
   timer[1].callback();
 };
 const latestMessage = () => element('conversation').children.at(-1).textContent;
+
+let completed = false;
+process.on('beforeExit', () => {
+  if (!completed && !process.exitCode) {
+    console.error('Console scenario did not finish.');
+    process.exitCode = 1;
+  }
+});
 
 (async () => {
   await flush();
@@ -195,7 +204,7 @@ const latestMessage = () => element('conversation').children.at(-1).textContent;
   sample(0, 8);
   assert.equal(value('phase'), 'recording');
   sample(0.06, 6);
-  sample(0, 18);
+  sample(0, 14);
   await flush();
   assert.equal(value('phase'), 'idle');
   assert.equal(requests.filter(request => request.path === '/api/chat').length, beforeTurn + 1);
@@ -363,7 +372,7 @@ const latestMessage = () => element('conversation').children.at(-1).textContent;
   value('speech.player.onended()');
   await flush();
   assert.equal(element('face')['data-state'], 'preparing');
-  expire(30000);
+  expire(50000);
   await pendingSpeech;
   assert.equal(element('face')['data-state'], 'idle');
   assert.equal(element('stop-audio').disabled, true);
@@ -571,6 +580,108 @@ const latestMessage = () => element('conversation').children.at(-1).textContent;
   assert.equal(synth.length,blockedCalls);
   value('speech.player.onended()');
   console.log('PASS Browser permission denial reuses the same audio after a gesture');
+
+  element('new-chat').listeners.click();
+  const short = 'Nitwa Nshuti.';
+  const path = '/api/speech/prepared/' + 'a'.repeat(24);
+  config.short_answers = {'witwa nde': {reply: short,language:'rw'}};
+  config.prepared_speech = {rw:[short]};
+  config.prepared_urls = {rw:{[short]:path}};
+  let clipGets = 0;
+  environment.fetch = async (url,options) => {
+    if (url !== path) return online(url,options);
+    clipGets++;
+    return {ok:true,json:async()=>({audio_url:'cached.wav'})};
+  };
+  const chatCount = payloads.length;
+  for (const lang of ['auto','rw']) {
+    await value("ask('WITWA nde?!', '" + lang + "')");
+    await flush();
+    assert.equal(value('speech.player.url'), 'cached.wav');
+    value('speech.player.onended()');
+  }
+  assert.equal(payloads.length,chatCount);
+  assert.equal(clipGets,1);
+  assert.equal(value('history.at(-1).text'),short);
+  assert.equal(value("instantAnswer('Witwa nde? Tell me about this.', 'rw')"),null);
+  assert.equal(value("instantAnswer('Witwa nde?', 'en')"),null);
+  element('retrieval').value='on';
+  assert.equal(value("instantAnswer('Witwa nde?', 'auto')"),null);
+  element('retrieval').value='auto';
+  assert.equal(value("instantAnswer('constructor', 'auto')"),null);
+  assert.equal(value("venueDemo = true; instantAnswer('Witwa nde?', 'auto')"),null);
+  value('venueDemo = false');
+  console.log('PASS Prepared replies reuse one clip and respect language, history, sources and venue mode');
+
+  let release;
+  environment.fetch = async () => new Promise(resolve => {
+    release = () => resolve({ok:true,json:async()=>({audio_url:'slower.wav'})});
+  });
+  const loading = value("speak('A later answer.', 'en', document.createElement('div'))");
+  await flush();
+  expire(3000);
+  assert.match(element('hint').textContent,/automatically/);
+  clock += 20000;
+  release();
+  await loading;
+  assert.equal(value('speech.player.url'),'slower.wav');
+  value('speech.player.onended()');
+  assert.equal(timers.size,0);
+  console.log('PASS A delayed answer can still start automatically after 20 simulated seconds');
+
+  environment.fetch = online;
+  const startLong = synth.length;
+  const prefix = 'This is a complete thought for Nshuti.';
+  const longer = prefix + ' ' + 'Ibiti bitanga umwuka mwiza. '.repeat(38).trimEnd();
+  environment.longer = longer;
+  const delivery = value("speak(longer, 'rw', document.createElement('div'))");
+  await flush();
+  for (let i=0;i<6 && value('speech');i++) {
+    value('speech.player.onended()');
+    await flush();
+  }
+  assert.equal(value('speech'),null);
+  await delivery;
+  const parts = synth.slice(startLong).map(s=>s.text);
+  assert.ok(parts[0].endsWith('.'));
+  assert.ok(parts[0].length <= 160 && parts.every(p=>p.length <=800));
+  assert.equal(parts.join(' '),longer);
+  assert.equal(timers.size,0);
+  console.log('PASS First speech segment is short and the full long reply is delivered in order');
+
+  const device = environment.window.NshutiPlayback;
+  device.localVoice = lang => lang === 'en';
+  device.localPlayer = () => Object.assign(new Audio('installed'),{local:true});
+  const initialCloud = synth.length;
+  await value("speak('An unscripted English answer.', 'en', document.createElement('div'))");
+  assert.equal(value('speech.player.url'),'installed');
+  assert.equal(synth.length,initialCloud);
+  value('speech.player.onerror()');
+  await flush();
+  assert.equal(value('speech.player.url'),'fresh.wav');
+  assert.equal(synth.length,initialCloud + 1);
+  value('speech.player.onended()');
+  assert.equal(timers.size,0);
+  console.log('PASS Installed English skips the network and falls back once if playback fails');
+  let renders = 0;
+  environment.fetch = async () => ({ok:true,json:async()=>({
+    provider:'pindo',audio_url:'data:audio/wav;base64,' + (++renders),
+  })});
+  for (const part of ['A','A','B','C','D','E','A']) {
+    await value("speak('" + part + "', 'rw', document.createElement('div'))");
+    value('speech.player.onended()');
+  }
+  assert.equal(renders,6);
+  assert.equal(value('recentAudio.size'),4);
+  element('allow-pindo').listeners.change();
+  assert.equal(value('recentAudio.size'),0);
+  await value("speak('B', 'rw', document.createElement('div'))");
+  value('speech.player.onended()');
+  assert.equal(value('recentAudio.size'),1);
+  element('new-chat').listeners.click();
+  assert.equal(value('recentAudio.size'),0);
+  console.log('PASS A small audio cache reuses exact replies and clears on backup changes or New chat');
+  completed = true;
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

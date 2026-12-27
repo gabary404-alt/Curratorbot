@@ -38,8 +38,10 @@ EN_REHEARSAL_INTENTS = {
 }
 
 LIVE_CAPABILITIES = {
-    "rw": "Twaganira mu Kinyarwanda cyangwa mu Cyongereza. Nshobora kugusobanurira ibintu no kugushakira amakuru.",
-    "en": "We can talk in English or Kinyarwanda. I can explain things, work through a question with you, or look up information.",
+    "rw": ("Twaganira mu Kinyarwanda cyangwa mu Cyongereza. "
+           "Nshobora kugusobanurira ibintu no kugushakira amakuru."),
+    "en": ("We can talk in English or Kinyarwanda. I can explain things, "
+           "work through a question with you, or look up information."),
 }
 
 SMALL_TALK = {
@@ -101,24 +103,26 @@ def _standalone_intent(message: str, phrases: dict[str, tuple[str, ...]]) -> str
     return None
 
 
+QUICK_PHRASES = {
+    "rw": RW_INTENTS,
+    "en": {
+        "hello": ("hello", "hi", "hey"),
+        "name": ("what s your name", "what is your name", "who are you"),
+        "thanks": ("thanks", "thank you", "thank you very much"),
+        "can": ("what can you do", "what can you help me with"),
+        "likes": ("what do you like", "what do you enjoy"),
+        "mind": ("what s on your mind", "whats on your mind", "what is on your mind"),
+    },
+}
+
+
 def quick_reply(text: str, language: str) -> tuple[str, Language] | None:
     """Answer standalone greetings, thanks, and introductions without a network call."""
     normalized = " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold()))
-    phrases = {
-        "rw": RW_INTENTS,
-        "en": {
-            "hello": ("hello", "hi", "hey"),
-            "name": ("what s your name", "what is your name", "who are you"),
-            "thanks": ("thanks", "thank you", "thank you very much"),
-            "can": ("what can you do", "what can you help me with"),
-            "likes": ("what do you like", "what do you enjoy"),
-            "mind": ("what s on your mind", "whats on your mind", "what is on your mind"),
-        },
-    }
     for selected in ("rw", "en"):
         if language not in ("auto", selected):
             continue
-        intent = _standalone_intent(normalized, phrases[selected])
+        intent = _standalone_intent(normalized, QUICK_PHRASES[selected])
         if intent in SMALL_TALK[selected]:
             return SMALL_TALK[selected][intent], selected
         if intent == "can":
@@ -126,6 +130,20 @@ def quick_reply(text: str, language: str) -> tuple[str, Language] | None:
         if intent:
             return REPLIES[selected][intent], selected
     return None
+
+
+def short_answers() -> dict:
+    """Only whole, standalone questions are eligible for a browser-local answer."""
+    result = {}
+    for lang, groups in QUICK_PHRASES.items():
+        for variants in groups.values():
+            for phrase in variants:
+                answer = quick_reply(phrase, lang)
+                if answer:
+                    result[phrase] = {"reply": answer[0], "language": lang}
+    for greeting in ("muraho neza", "muri aho neza"):
+        result[greeting + " witwa nde"] = result["witwa nde"]
+    return result
 
 
 def rehearsal_reply(text: str, language: Language) -> str:
