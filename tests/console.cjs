@@ -654,15 +654,18 @@ process.on('beforeExit', () => {
   device.localPlayer = () => Object.assign(new Audio('installed'),{local:true});
   const initialCloud = synth.length;
   await value("speak('An unscripted English answer.', 'en', document.createElement('div'))");
-  assert.equal(value('speech.player.url'),'installed');
-  assert.equal(synth.length,initialCloud);
-  value('speech.player.onerror()');
-  await flush();
   assert.equal(value('speech.player.url'),'fresh.wav');
   assert.equal(synth.length,initialCloud + 1);
   value('speech.player.onended()');
+  console.log('PASS Conversational English takes priority over an installed system voice');
+  failures = [503];
+  await value("speak('Another English answer.', 'en', document.createElement('div'))");
+  assert.equal(value('speech.player.url'),'installed');
+  assert.equal(synth.length,initialCloud + 2);
+  value('speech.player.onended()');
   assert.equal(timers.size,0);
-  console.log('PASS Installed English skips the network and falls back once if playback fails');
+  console.log('PASS English uses a device backup only after an online failure');
+
   let renders = 0;
   environment.fetch = async () => ({ok:true,json:async()=>({
     provider:'pindo',audio_url:'data:audio/wav;base64,' + (++renders),

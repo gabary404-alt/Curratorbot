@@ -129,7 +129,11 @@ async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClien
                 "annotations": [{
                     "type": "speech_metadata",
                     "style": (
-                        "A warm, relaxed conversation partner. Use the natural rhythm "
+                        "In English, sound like a friend chatting one on one. Speak casually "
+                        "with a warm, easy pace, varied intonation and short natural pauses. "
+                        "Avoid a mechanical rhythm or announcer delivery. "
+                        "In Kinyarwanda, be a warm, relaxed conversation partner. "
+                        "Use the natural rhythm "
                         "of the language, breathe at punctuation, and pronounce Kinyarwanda "
                         "names and vowel sounds carefully. Read only the supplied words."
                     ),

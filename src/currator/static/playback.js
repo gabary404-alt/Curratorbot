@@ -59,8 +59,13 @@ window.NshutiPlayback = (() => {
   // voice when the visitor chose the system output. No remote voices or translations.
   function localVoice(lang) {
     if (selected() || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return null;
-    return window.speechSynthesis.getVoices().find(voice =>
+    const matches = window.speechSynthesis.getVoices().filter(voice =>
       voice.localService && voice.lang.toLowerCase().split(/[-_]/)[0] === lang);
+    if (lang === 'en') {
+      const natural = matches.find(voice => /\b(natural|neural|premium|enhanced)\b/i.test(voice.name));
+      if (natural) return natural;
+    }
+    return matches[0] || null;
   }
 
   function localPlayer(text, lang) {

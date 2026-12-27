@@ -153,6 +153,21 @@ test('installed voices match the requested language on system output only', asyn
   assert.equal(setup().playback.localPlayer('Here is an idea.', 'en'), null);
 });
 
+test('local English prefers a Natural voice on system output', () => {
+  const ordinaryEnglish = {name: 'English', lang: 'en-US', localService: true};
+  const naturalEnglish = {name: 'English (Natural)', lang: 'en-GB', localService: true};
+  const voices = [
+    {name: 'Remote English (Natural)', lang: 'en-US', localService: false},
+    {name: 'French (Natural)', lang: 'fr-FR', localService: true},
+    ordinaryEnglish,
+    naturalEnglish,
+  ];
+  const {playback, speaker} = setup({voices});
+  assert.equal(playback.localVoice('en'), naturalEnglish);
+  speaker.value = 'robot-speaker';
+  assert.equal(playback.localVoice('en'), null);
+});
+
 test('selected speakers without Web Audio routing use HTML media routing', async () => {
   const {playback, Audio, speaker, calls, contexts} = setup({canRoute: false});
   speaker.value = 'robot-speaker';

@@ -25,6 +25,9 @@ async def test_single_voice_model_reads_both_languages(wav_clip):
         body = json.loads(request.content)
         assert request.url.path == "/v1beta/interactions"
         assert body["model"] == "gemini-3.8-flash-lite-tts"
+        style = body["input"][0]["content"][0]["annotations"][0]["style"]
+        assert "In English" in style and "friend chatting" in style
+        assert "In Kinyarwanda" in style and "Read only the supplied words" in style
         assert body["generation_config"]["speech_config"] == [{"voice": "Zubenelgenubi"}]
         assert body["input"][0]["content"][0]["text"] in {"Muraho neza!", "Hi there!"}
         return httpx.Response(200, json={"steps": [{

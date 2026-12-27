@@ -304,7 +304,9 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
         if (url) return {url, provider: 'prepared', part};
       }
       // Device speech only works on system output. Never bypass a chosen robot speaker.
-      if (!prepared && !recovering && playback?.localVoice(lang)) {
+      // Keep Nshuti's conversational English voice. Basic system speech is a
+      // last resort when the online voice cannot deliver this answer.
+      if (lang !== 'en' && !prepared && !recovering && playback?.localVoice(lang)) {
         return {local: true, fast: true, part};
       }
       if (!prepared && !config.speech_output.includes(lang) && !usePindo) throw new Error('No online voice.');
@@ -324,7 +326,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       if (!result.audio_url) throw new Error('No audio arrived. Check Sound settings.');
       return {url: result.audio_url, provider: result.provider, part, key};
     } catch (error) {
-      if (signal.aborted || recovering || !playback?.localVoice(lang)) throw error;
+      if (signal.aborted || (recovering && lang !== 'en') || !playback?.localVoice(lang)) throw error;
       localOnly = true;
       return {local: true, part};
     }
@@ -375,7 +377,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       if ((clip.local || clip.provider === 'prepared') && !entry.querySelector('.local-label')) {
         const label = document.createElement('small');
         label.className = 'local-label';
-        label.textContent = clip.local ? 'Device voice' : 'Prepared voice';
+        label.textContent = clip.local ? (lang === 'en' ? 'Device voice · backup' : 'Device voice') : 'Prepared voice';
         entry.append(label);
         conversation.scrollTop = conversation.scrollHeight;
       }

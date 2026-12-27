@@ -76,8 +76,10 @@ No visitor recordings are bundled. Update the WAVs and tests if those sentences 
 The browser reuses up to four small, already-played audio clips for identical answers
 in the current conversation. New chat and changing the backup setting clear this cache.
 
-**Automatic voice backup.** With System speaker selected, Nshuti can use a matching
-installed voice immediately. To play it through the robot, make the robot your default
+**Automatic voice backup.** English uses Nshuti’s conversational voice first. With
+System speaker selected, an installed English voice can take over if synthesis fails.
+Natural, neural, premium and enhanced local voices have priority over basic voices.
+To play a device voice through the robot, make the robot your default
 Windows output first. With a specific speaker selected, Nshuti skips device voices
 that cannot target that speaker. An explicit selection prevents silent rerouting.
 

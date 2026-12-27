@@ -4,15 +4,25 @@
 [Team site](https://currator-bot.vercel.app/) · [Two-page guide](docs/Nshuti-team-guide.pdf) ·
 [Hardware test](docs/ACCEPTANCE.md#audio-rehearsal-at-the-event)
 
+## English voice update
+
+English now uses the prepared or conversational Gemini voice before basic device
+speech, including in Auto. If online synthesis fails, System speaker can use an
+installed English voice, preferring Natural, Neural, Premium or Enhanced variants.
+A specific robot output still prevents device speech from bypassing that speaker.
+Allow extra time for fresh English audio. The timing below predates this change.
+Verify the release titled **Prefer conversational English for Nshuti** in GitHub
+and Vercel. No new key, paid service or motor changes.
+
 ## Start here
 
 - Check the five-hour meter, stop at 18% remaining and run `git status -sb` and
   `git rev-parse HEAD`. Work is on [fixes/presentation](https://github.com/gabary404-alt/Curratorbot/tree/fixes/presentation).
-  Main is separate. The approved application revision
+  Main is separate. The previous application revision
   [7fc9fe5](https://github.com/gabary404-alt/Curratorbot/commit/7fc9fe5782204d6b170900f9dac52a303b6089c5)
   passed [CI](https://github.com/gabary404-alt/Curratorbot/actions/runs/52128627618).
-  Vercel reported Ready on the team domain. The next commit records this handoff only.
-  Compare production with the application SHA when resuming. Previous build was `db1e93e`.
+  Vercel reported Ready on the team domain. The following commit recorded the timing checks.
+  Previous build was `db1e93e`.
   Use username `currator` with the private demo password. Never log or commit credentials.
   Development settings live in `%LOCALAPPDATA%\CurratorBot\.env`. Free-tier only.
 - Local Windows launcher **Start Nshuti.cmd** disables motion and paid search.
