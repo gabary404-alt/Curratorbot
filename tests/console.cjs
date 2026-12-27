@@ -684,6 +684,93 @@ process.on('beforeExit', () => {
   element('new-chat').listeners.click();
   assert.equal(value('recentAudio.size'),0);
   console.log('PASS A small audio cache reuses exact replies and clears on backup changes or New chat');
+  // The first NDJSON line commits text. Control the rest independently.
+  config.stream_voice = true;
+  environment.window.TextDecoderStream = TextDecoderStream;
+  device.canStream = () => true;
+  device.localVoice = () => null;
+  const blankFeed = () => {
+    let release;
+    let cancelled = false;
+    const reader = {
+      read() { return new Promise(resolve => { release = resolve; }); },
+      cancel: async () => { cancelled = true; release?.({done:true}); },
+      releaseLock() {},
+    };
+    return {
+      response: {ok:true, headers:{get:()=> 'application/x-ndjson'},
+        body:{pipeThrough:()=>({getReader:()=>reader})}},
+      send(value) { release({done:false, value}); },
+      cancelled: () => cancelled,
+    };
+  };
+  let feed;
+  const livePosts = [];
+  environment.fetch = async (path, options) => {
+    livePosts.push([path,JSON.parse(options.body)]);
+    return feed.response;
+  };
+  const answer = 'Dore igisubizo.';
+  const beginStreamedTurn = async () => {
+    element('new-chat').listeners.click();
+    element('allow-pindo').checked = true;
+    feed = blankFeed();
+    const question = value("ask('Sobanura', 'auto')");
+    await flush();
+    const line = JSON.stringify({reply:{reply:answer,language:'rw'},voice_part:answer});
+    feed.send(line.slice(0,10));
+    await flush();
+    feed.send(line.slice(10)+'\n');
+    assert.equal(await question,true);
+    await flush();
+    assert.equal(latestMessage(),answer);
+    assert.equal(value('history.length'),2);
+    assert.equal(value('phase'),'idle');
+    assert.equal(element('stop-audio').disabled,false);
+    assert.equal(livePosts.at(-1)[1].stream_voice,true);
+    assert.equal(livePosts.at(-1)[1].allow_pindo_voice,true);
+  };
+  await beginStreamedTurn();
+  feed.send(JSON.stringify({provider:'pindo',audio_url:'backup.wav'})+'\n');
+  await flush();
+  assert.equal(value('speech.player.url'),'backup.wav');
+  value('speech.player.onended()');
+  assert.equal(livePosts.length,1);
+  assert.equal(feed.cancelled(), true);
+  console.log('PASS Text is visible before audio arrives and a backup plays without a second request');
+
+  for (const action of ['stop-audio','new-chat','allow-pindo']) {
+    await beginStreamedTurn();
+    const count = audioPlays;
+    if (action === 'allow-pindo') {
+      element(action).checked = false;
+      element(action).listeners.change();
+    } else element(action).listeners.click();
+    assert.equal(feed.cancelled(),true);
+    feed.send('{"audio_url":"stale.wav","provider":"pindo"}\n');
+    await flush();
+    assert.equal(value('speech'),null);
+    assert.equal(audioPlays,count);
+    assert.equal(value('history.length'),action === 'new-chat' ? 0 : 2);
+    assert.equal(timers.size,0);
+  }
+  console.log('PASS Stop, New chat and revoking Pindo close a pending voice without stale playback');
+
+  for (const failure of ['timeout','provider']) {
+    await beginStreamedTurn();
+    if (failure==='timeout') expire(50000);
+    else feed.send('{"voice_error":true}\n');
+    await flush();
+    assert.equal(latestMessage(),answer);
+    assert.equal(value('history.length'),2);
+    assert.equal(feed.cancelled(),true);
+    assert.equal(element('send').disabled,false);
+    assert.equal(element('conversation').children.at(-1).children.at(-1).textContent,'Try speech again');
+    assert.equal(timers.size,0);
+  }
+  assert.equal(livePosts.length,6);
+  assert.ok(livePosts.every(([path])=>path === '/api/chat'));
+  console.log('PASS Post-text timeout and voice rejection leave one answer and permit a fresh turn');
   completed = true;
 })().catch(error => {
   console.error(error);

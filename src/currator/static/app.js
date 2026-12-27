@@ -35,6 +35,10 @@ const updateBackupNote = () => { $('backup-note').hidden = !allowPindo(); };
 const recentAudio = new Map();
 backup.addEventListener('change', () => {
   recentAudio.clear();
+  if (!allowPindo() && speech?.pindoAllowed) {
+    stopSpeech();
+    hint.textContent = 'Speech stopped.';
+  }
   updateBackupNote();
 });
 
@@ -94,6 +98,7 @@ function setPhase(next, message) {
   const active = phase === 'recording';
   $('talk-label').textContent = active ? 'Tap to finish' : 'Tap to talk';
   $('new-chat').disabled = !config || !idle;
+  backup.disabled = !config?.pindo_voice_available || !idle;
   $('try-venue').disabled = $('try-name').disabled = $('try-can').disabled = !config || !idle;
   devices?.setBusy(!idle);
   $('send').disabled = !config || !idle;
@@ -136,8 +141,75 @@ async function jsonResponse(response) {
   return data;
 }
 
+// The text turn and its spoken continuation have independent deadlines. The
+// reader follows the active phase so Stop can still cancel after text arrives.
+function eventReader(response, initialSignal) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let signal;
+  let pending = '';
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    signal?.removeEventListener('abort', close);
+    void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
+  }
+  function follow(nextSignal) {
+    signal?.removeEventListener('abort', close);
+    signal = nextSignal;
+    if (signal?.aborted) close();
+    else if (!closed) signal?.addEventListener('abort', close, {once: true});
+  }
+  async function next() {
+    while (!closed) {
+      const end = pending.indexOf('\n');
+      if (end < 0) {
+        const {done, value} = await reader.read();
+        if (done || closed) break;
+        pending += value;
+        if (pending.length > 3600000) throw new Error('The response was too large.');
+        continue;
+      }
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (!line.trim()) continue;
+      try {
+        const event = JSON.parse(line);
+        if (event && typeof event === 'object') return event;
+      } catch {
+        throw new Error('The server sent an unreadable reply. Please try again.');
+      }
+    }
+    throw new Error('The reply was interrupted. Please try again.');
+  }
+  follow(initialSignal);
+  return {next, close, follow};
+}
+
+async function readVoice(feed, signal) {
+  feed.follow(signal);
+  try {
+    const first = await feed.next();
+    if (typeof first.pcm === 'string' && first.pcm) {
+      return {frames: [first.pcm], feed, provider: 'currator'};
+    }
+    if (!first.audio_url) {
+      throw Object.assign(new Error('The voice connection was interrupted.'), {status: 503});
+    }
+    feed.close();
+    return first;
+  } catch (error) {
+    feed.close();
+    throw error;
+  }
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, options);
+  if (response.ok && path === '/api/speech/synthesize' &&
+      response.headers?.get('content-type')?.includes('application/x-ndjson')) {
+    return readVoice(eventReader(response, options.signal), options.signal);
+  }
   if (response.ok && response.headers?.get('content-type')?.startsWith('audio/wav')) {
     // Keep HTML audio compatibility without sending base64 over the network.
     const blob = await response.blob();
@@ -152,11 +224,15 @@ async function api(path, options = {}) {
   return jsonResponse(response);
 }
 
-function post(path, body, signal) {
+function streamingReady() {
+  return Boolean(config?.stream_voice && playback?.canStream?.() && window.TextDecoderStream);
+}
+
+function post(path, body, signal, stream = false) {
   return api(path, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Accept: path === '/api/speech/synthesize' ?
-      'audio/wav, application/json' : 'application/json'},
+      (stream ? 'application/x-ndjson, audio/wav, application/json' : 'audio/wav, application/json') : 'application/json'},
     body: JSON.stringify(body),
     signal,
   });
@@ -263,13 +339,16 @@ function appendPlayButton(entry, label, play) {
   entry.append(button);
 }
 
-async function speak(text, lang, entry, audioUrl = null, remainder = '', recovering = false) {
+async function speak(text, lang, entry, audioUrl = null, remainder = '', recovering = false,
+                     opening = null) {
   stopSpeech();
   if (!canSpeak(lang, text)) {
+    opening?.feed.close();
     if (config.mode !== 'mock') hint.textContent = 'Voice unavailable. Check Sound settings.';
     return;
   }
-  const active = {controller: new AbortController(), player: null, slowTimer: null};
+  const active = {controller: new AbortController(), player: null, slowTimer: null,
+    pindoAllowed: lang === 'rw' && allowPindo()};
   speech = active;
   const signal = active.controller.signal;
   $('stop-audio').disabled = false;
@@ -291,14 +370,18 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
   // Keep the pending text until its clip ends, even while prefetching the next one.
   let pending = text;
   let localOnly = false;
-  const generate = async part => {
+  const generate = async (part, incoming = null) => {
     if (localOnly) return {local: true, part};
-    const usePindo = lang === 'rw' && allowPindo();
+    const usePindo = active.pindoAllowed && allowPindo();
     try {
       const key = JSON.stringify([lang, usePindo, part]);
-      if (!recovering && recentAudio.has(key)) return recentAudio.get(key);
+      if (!recovering && recentAudio.has(key) && (!recentAudio.get(key).frames || streamingReady())) {
+        incoming?.close();
+        return recentAudio.get(key);
+      }
       const prepared = !recovering && Boolean(preparedVoice(lang, part));
       if (prepared) {
+        incoming?.close();
         const url = await loadClip(config.prepared_urls?.[lang]?.[part]);
         if (signal.aborted) throw new Error('Stopped.');
         if (url) return {url, provider: 'prepared', part};
@@ -306,26 +389,32 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       // Device speech only works on system output. Never bypass a chosen robot speaker.
       // Keep Nshuti's conversational English voice. Basic system speech is a
       // last resort when the online voice cannot deliver this answer.
-      if (lang !== 'en' && !prepared && !recovering && playback?.localVoice(lang)) {
+      if (!incoming && lang !== 'en' && !prepared && !recovering && playback?.localVoice(lang)) {
         return {local: true, fast: true, part};
       }
       if (!prepared && !config.speech_output.includes(lang) && !usePindo) throw new Error('No online voice.');
-      const request = () => withDeadline(child => post('/api/speech/synthesize', {
+      const request = () => withDeadline(child => incoming ? readVoice(incoming, child) :
+        post('/api/speech/synthesize', {
         text: part, language: lang, allow_pindo_voice: usePindo,
         prefer_pindo_voice: usePindo && recovering,
         use_prepared_voice: prepared,
-      }, child), 50000, 'Voice took too long. Please try again.', signal);
+      }, child, !recovering && !prepared && streamingReady()), 50000, 'Voice took too long. Please try again.', signal);
       let result;
       try {
         result = await request();
       } catch (error) {
         // One retry on a rejected gateway request. Never loop on quota, access or Stop.
-        if (signal.aborted || ![502, 504].includes(error.status)) throw error;
+        if (incoming || signal.aborted || ![502, 504].includes(error.status)) throw error;
         result = await request();
+      }
+      if (result.frames) {
+        result.feed.follow(signal);
+        return {...result, part, key};
       }
       if (!result.audio_url) throw new Error('No audio arrived. Check Sound settings.');
       return {url: result.audio_url, provider: result.provider, part, key};
     } catch (error) {
+      incoming?.close();
       if (signal.aborted || (recovering && lang !== 'en') || !playback?.localVoice(lang)) throw error;
       localOnly = true;
       return {local: true, part};
@@ -339,7 +428,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
         if (/\s/.test(chars[i])) { end = i; break; }
       }
       // On the first clip, start with a complete thought even if it is short.
-      const earliest = limit === 160 ? 32 : Math.floor(end / 2);
+      const earliest = limit === 160 ? 32 : limit === 320 ? 48 : Math.floor(end / 2);
       for (let i = end - 1; i >= earliest; i--) {
         if (/[.!?]/.test(chars[i]) && /\s/.test(chars[i + 1])) { end = i + 1; break; }
       }
@@ -355,16 +444,19 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
   let clip;
   try {
     preparing();
-    if (audioUrl) {
+    if (opening) {
+      remainder = text.slice(opening.part.length).trimStart();
+      clip = await generate(opening.part, opening.feed);
+    } else if (audioUrl) {
       clip = {url: audioUrl, part: text.slice(0, text.length - remainder.length).trimEnd()};
     } else {
       remainder = text;
       // Keep short replies intact, then prepare the rest while the first clip speaks.
-      clip = await generate(nextPart(160));
+      clip = await generate(nextPart(streamingReady() && !recovering ? 320 : 160));
     }
     while (speech === active) {
       if (clip.error) throw clip.error;
-      const player = clip.local ? playback.localPlayer(clip.part, lang) :
+      const player = clip.frames ? playback.streamPlayer(clip) : clip.local ? playback.localPlayer(clip.part, lang) :
         (playback?.player(clip.url) || new Audio(clip.url));
       if (!player) throw new Error('Voice unavailable. Check Sound settings.');
       active.player = player;
@@ -385,8 +477,10 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
       let clipEnded = false;
       const ended = new Promise(resolve => {
         endClip = () => {
-          if (!clipEnded && !signal.aborted && clip.key && clip.url.length < 1000000 &&
-              clip.url.startsWith('data:audio/wav;base64,') &&
+          const cacheable = clip.frames ? !clip.feed &&
+            clip.frames.reduce((n, frame) => n + frame.length, 0) < 1000000 :
+            clip.url?.length < 1000000 && clip.url.startsWith('data:audio/wav;base64,');
+          if (!clipEnded && !signal.aborted && clip.key && cacheable &&
               (clip.provider !== 'pindo' || allowPindo())) {
             recentAudio.set(clip.key, clip);
             if (recentAudio.size > 4) recentAudio.delete(recentAudio.keys().next().value);
@@ -447,7 +541,7 @@ async function speak(text, lang, entry, audioUrl = null, remainder = '', recover
         return;
       }
       const tail = remainder;
-      const next = generate(nextPart(clip.local ? 160 : 800)).catch(error => ({error}));
+      const next = generate(nextPart(clip.local ? 160 : clip.frames ? 320 : 800)).catch(error => ({error}));
       signal.addEventListener('abort', endClip, {once: true});
       await ended;
       signal.removeEventListener('abort', endClip);
@@ -501,38 +595,27 @@ async function requestReply(body, onProgress, signal) {
   if (!response.ok || !response.headers?.get('content-type')?.includes('application/x-ndjson')) {
     return jsonResponse(response);
   }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const cancel = () => { void reader.cancel().catch(() => {}); };
-  if (signal.aborted) cancel();
-  else signal.addEventListener('abort', cancel, {once: true});
-  let pending = '';
+  const feed = eventReader(response, signal);
+  let handedOff = false;
   try {
     while (!signal.aborted) {
-      const {done, value} = await reader.read();
-      if (done || signal.aborted) break;
-      pending += value;
-      let newline;
-      while ((newline = pending.indexOf('\n')) !== -1) {
-        let event;
-        try {
-          event = JSON.parse(pending.slice(0, newline));
-        } catch {
-          throw new Error('The server sent an unreadable reply. Please try again.');
+      const event = await feed.next();
+      if (signal.aborted) break;
+      if (event.error) throw Object.assign(new Error(event.error), {answerUnavailable: true});
+      if (event.reply) {
+        const part = event.voice_part;
+        if (body.stream_voice && typeof part === 'string' && part.trim() &&
+            typeof event.reply.reply === 'string' && event.reply.reply.startsWith(part)) {
+          handedOff = true;
+          return {...event.reply, opening: {part, feed}};
         }
-        pending = pending.slice(newline + 1);
-        if (!event || typeof event !== 'object') continue;
-        if (event.error) throw Object.assign(new Error(event.error), {answerUnavailable: true});
-        if (event.reply) return event.reply;
-        if (['thinking', 'researching', 'preparing'].includes(event.phase)) {
-          onProgress(event.phase);
-        }
+        return event.reply;
       }
+      if (['thinking', 'researching', 'preparing'].includes(event.phase)) onProgress(event.phase);
     }
     throw new Error('The reply was interrupted. Please try again.');
   } finally {
-    signal.removeEventListener('abort', cancel);
-    if (!signal.aborted) cancel();
-    reader.releaseLock();
+    if (!handedOff) feed.close();
   }
 }
 
@@ -561,8 +644,9 @@ async function ask(text, lang) {
     const result = instantAnswer(text, lang) || await withDeadline(signal => requestReply({
       text, language: lang, session_id: sessionId, retrieval: $('retrieval').value, history,
       venue_demo: venueDemo,
-      // Show text immediately. Synthesize the exact reply separately with a full voice budget.
-      include_audio: false,
+      // Voice travels after the committed text, never holding up the answer.
+      include_audio: false, stream_voice: !venueDemo && streamingReady(),
+      allow_pindo_voice: lang !== 'en' && allowPindo(),
     }, updateProgress, signal), 60000, 'The reply took too long. Please try again.');
     if (typeof result?.reply !== 'string' || !result.reply.trim()) {
       throw new Error('The server sent an unreadable reply. Please try again.');
@@ -599,7 +683,8 @@ async function ask(text, lang) {
     setPhase('idle');
     hint.textContent = result.source_mode === 'live_unavailable' ?
       'Current information could not be verified.' : readyMessage();
-    void speak(result.reply, replyLang, response, result.audio_url, result.remaining_speech);
+    void speak(result.reply, replyLang, response, result.audio_url, result.remaining_speech,
+      false, result.opening);
     return true;
   } catch (error) {
     progress.remove();

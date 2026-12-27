@@ -27,6 +27,17 @@ def pcm_parts(raw: bytes) -> tuple[tuple[int, int, int], bytes]:
     return (channels, width, rate), frames
 
 
+def pcm_voice_url(samples: bytes) -> str:
+    """Wrap a completed 24 kHz mono speech stream for the public greeting cache."""
+    if not samples or len(samples) % 2 or len(samples) > MAX_VOICE_BASE64 * 3 // 4:
+        raise ValueError("Invalid speech samples")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as writer:
+        writer.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        writer.writeframes(samples)
+    return "data:audio/wav;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
 def voice_url(clips: list[str]) -> str:
     """Combine adjacent PCM clips without playing another RIFF header as audio."""
     if not clips or sum(len(clip) for clip in clips) > MAX_VOICE_BASE64:

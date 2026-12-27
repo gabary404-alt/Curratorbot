@@ -91,14 +91,29 @@ eligible requests can skip Gemini for up to a minute on that server. Recognition
 separate settings. The public service has rate limits. Pindo can read an answer or an
 outage notice. It cannot replace Gemini for open-ended reasoning.
 
+**Streaming replies.** On a browser with an active Web Audio output, the server sends
+the text immediately and starts speech on the same connection. The player queues
+24 kHz mono audio while the rest is arriving. New chat, Stop or changing the speaker
+cancels playback. The same Gemini speaker uses a warmer, conversational Kinyarwanda
+delivery, with instructions to preserve tones, vowel length, consonant clusters and
+names. Prepared recordings and the Pindo voice keep their existing sound. Without
+Web Audio routing, the browser still requests a complete WAV for the chosen speaker.
+
 The 2–3 second target is time to the first words, measured from Send or the last
 voiced microphone sample. It is not a deadline. Dynamic replies need time for the
 model, voice provider and network. Wait for automatic playback or press Stop to cancel.
 For long answers the browser plays the opening segment while preparing the next one.
 If a browser blocks sound, use Play reply once to grant the necessary gesture.
 
-In the API, explicitly pass `allow_pindo_voice: true` on chat with `include_audio: true`
-or on synthesis. Use segmented playback for long answers. Prepared replies are labeled.
+API clients can request streamed speech from `/api/chat` with
+`Accept: application/x-ndjson`, `stream_voice: true` and `include_audio: false`.
+When the reply event contains `voice_part`, that exact prefix is followed by
+base64 PCM events (`pcm`, signed little-endian 16-bit mono at 24 kHz) and a
+`voice_end` marker, or one `audio_url` event for a complete WAV. A `voice_error`
+leaves the text intact. If the prefix is absent, check prepared or cached audio,
+then synthesize as needed. Queue the remaining text in order. The original
+`include_audio: true` mode still works. Explicitly set `allow_pindo_voice: true` on
+chat or synthesis to permit the Kinyarwanda backup. Prepared replies are labeled.
 The synthesis endpoint supports an optional `Accept: audio/wav`. The provider name
 appears in `X-Voice-Provider`. JSON remains the default, including error responses.
 Only fixed public sentences have password-protected, privately cacheable clip URLs.

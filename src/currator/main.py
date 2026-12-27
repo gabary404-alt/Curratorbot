@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 import time
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
@@ -20,7 +20,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from .audio import valid_recording
+from .audio import pcm_voice_url, valid_recording
 from .brain import GeminiBrain, mock_reply
 from .config import HOSTED, Settings
 from .demo_voice import CLIP_BYTES, CLIP_URLS, DEMO_CLIPS
@@ -52,6 +52,7 @@ from .speech import (
     UpstreamFailure,
     VoiceRateLimited,
     currator_voice,
+    stream_voice,
     transcribe_automatic,
     transcribe_english_gemini,
     transcribe_rw,
@@ -128,6 +129,7 @@ async def status():
         "name": "Nshuti", "project": "Currator Bot", "mode": settings.mode,
         "languages": ["rw", "en"],
         "voice_live": settings.mode != "mock",
+        "stream_voice": settings.mode == "live" and bool(settings.gemini_api_key),
         "speech_input": speech_input_languages(),
         "offline_english": app.state.english is not None,
         "pindo_voice_available": settings.mode != "mock",
@@ -157,7 +159,16 @@ async def chat(request: ChatRequest, accept: str = Header(default="")):
                 reply = await prepare_chat(
                     request, lambda phase: messages.put_nowait({"phase": phase}),
                 )
-                messages.put_nowait({"reply": reply.model_dump()})
+                # Commit the answer immediately. A later voice failure must never
+                # turn an already visible answer into a failed chat request.
+                part = streamed_opening(request, reply)
+                event = {"reply": reply.model_dump()}
+                if part:
+                    event["voice_part"] = part
+                messages.put_nowait(event)
+                if part:
+                    async for item in voice_events(part, reply.language, request.allow_pindo_voice):
+                        messages.put_nowait(item)
             except HTTPException as exc:
                 messages.put_nowait({"error": exc.detail})
             except Exception as exc:
@@ -178,6 +189,23 @@ async def chat(request: ChatRequest, accept: str = Header(default="")):
 
     return StreamingResponse(events(), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store"})
+
+
+def streamed_opening(request: ChatRequest, reply: ChatResponse) -> str:
+    if (not request.stream_voice or request.include_audio or request.venue_demo
+            or settings.mode != "live" or not settings.gemini_api_key
+            or reply.reply in DEMO_CLIPS[reply.language]
+            or any(t.role == "model" and t.text == reply.reply for t in request.history or ())):
+        # Let the browser reuse audio for a repeated answer or a prepared line.
+        return ""
+    text = reply.reply.strip()
+    if len(text) <= 320:
+        return text
+    # Preserve natural pauses and the original text. The browser queues the tail.
+    breaks = [i for i in range(1, 321) if text[i].isspace()]
+    end = next((i for i in reversed(breaks) if i >= 48 and text[i - 1] in ".!?"),
+               breaks[-1] if breaks else 320)
+    return text[:end].rstrip()
 
 
 async def request_gemini_voice(text: str) -> str:
@@ -207,9 +235,20 @@ async def voice_for_reply(text: str) -> str:
 VOICE_BACKUP_DELAY = 0.8
 
 
-async def render_voice(text: str, language: str, allow_pindo: bool) -> tuple[str, str]:
+async def render_voice(text: str, language: str, allow_pindo: bool, *, stream=None):
+    async def start_voice():
+        if stream is None:
+            return await voice_for_reply(text)
+        try:
+            first = await anext(stream)
+            app.state.voice_retry_at = 0.0
+            return first
+        except VoiceRateLimited:
+            app.state.voice_retry_at = time.monotonic() + 60
+            raise
+
     if language != "rw" or not allow_pindo:
-        return await voice_for_reply(text), "currator"
+        return await start_voice(), "currator"
     if not settings.gemini_api_key or (
         time.monotonic() < getattr(app.state, "voice_retry_at", 0)
         and text not in getattr(app.state, "greeting_audio", {})
@@ -218,7 +257,7 @@ async def render_voice(text: str, language: str, allow_pindo: bool) -> tuple[str
 
     # A slow primary is still useful if the backup fails. Stop the loser on success
     # or disconnect, and always collect both outcomes, including simultaneous errors.
-    primary = asyncio.create_task(voice_for_reply(text))
+    primary = asyncio.create_task(start_voice())
     tasks = {primary: "currator"}
     try:
         done, _ = await asyncio.wait(tasks, timeout=VOICE_BACKUP_DELAY)
@@ -238,6 +277,41 @@ async def render_voice(text: str, language: str, allow_pindo: bool) -> tuple[str
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def voice_events(text: str, language: str, allow_pindo: bool):
+    """Race only to first playable sound. A single provider owns the whole segment."""
+    try:
+        fixed = text in FIXED_VOICE_REPLIES
+        lock = (app.state.greeting_locks.setdefault(text, asyncio.Lock()) if fixed
+                else nullcontext())
+        async with asyncio.timeout(40), lock:
+            if fixed and text in app.state.greeting_audio:
+                yield {"audio_url": app.state.greeting_audio[text], "provider": "currator"}
+                return
+            async with aclosing(stream_voice(text, settings, app.state.client)) as stream:
+                first, provider = await render_voice(
+                    text, language, allow_pindo, stream=stream,
+                )
+                if isinstance(first, str):  # Pindo or a legacy WAV response.
+                    if fixed and provider == "currator" and len(first) <= 500_000:
+                        app.state.greeting_audio[text] = first
+                    yield {"audio_url": first, "provider": provider}
+                    return
+                samples = bytearray(first) if fixed else None
+                yield {"pcm": base64.b64encode(first).decode("ascii")}
+                async for raw in stream:
+                    if samples is not None:
+                        samples.extend(raw)
+                    yield {"pcm": base64.b64encode(raw).decode("ascii")}
+                if samples is not None and len(samples) <= 374_900:
+                    app.state.greeting_audio[text] = pcm_voice_url(samples)
+                yield {"voice_end": True}
+    except (TimeoutError, UpstreamFailure):
+        yield {"voice_error": True}
+    except Exception as exc:
+        logger.warning("Speech stream interrupted (%s)", type(exc).__name__)
+        yield {"voice_error": True}
 
 
 async def prepare_chat(request: ChatRequest, progress=None):
@@ -562,6 +636,16 @@ async def synthesize(request: SpeakRequest, accept: str = Header(default="")):
             return voice_response(clip, "prepared", accept)
     if not settings.gemini_api_key and not (request.allow_pindo_voice and request.language == "rw"):
         return {"audio_url": None, "provider": "unavailable", "simulated": False}
+    if ("application/x-ndjson" in accept and not request.prefer_pindo_voice
+            and settings.mode == "live" and settings.gemini_api_key):
+        async def events():
+            stream = voice_events(request.text, request.language, request.allow_pindo_voice)
+            async with aclosing(stream):
+                async for item in stream:
+                    yield json.dumps(item) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store"})
     try:
         if request.prefer_pindo_voice and request.allow_pindo_voice and request.language == "rw":
             # Browser could not decode the first clip. Do not replay the same cached bytes.

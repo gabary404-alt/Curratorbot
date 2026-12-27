@@ -35,10 +35,19 @@ function setup({canRoute = true, decode, voices} = {}) {
       return decode ? decode() : buffer;
     }
 
+    createBuffer(channels, length, sampleRate) {
+      assert.equal(channels, 1);
+      const samples = new Float32Array(length);
+      return {duration: length / sampleRate, sampleRate, getChannelData: channel => {
+        assert.equal(channel, 0);
+        return samples;
+      }};
+    }
+
     createBufferSource() {
       const node = {
         connect: destination => calls.push(['connect', destination]),
-        start: () => calls.push('start'),
+        start: when => calls.push(when === undefined ? 'start' : ['start', when]),
         stop: () => calls.push('stop'),
         disconnect: () => calls.push('disconnect'),
       };
@@ -179,4 +188,96 @@ test('selected speakers without Web Audio routing use HTML media routing', async
   await player.setSinkId(speaker.value);
   await player.play();
   assert.deepEqual(calls, [['media sink', 'robot-speaker'], 'media play']);
+});
+
+const pcm = Buffer.from([0, 128, 0, 0, 255, 127]).toString('base64');
+
+function stream(setupOptions = {}) {
+  const state = setup(setupOptions);
+  let deliver;
+  const feed = {
+    next: () => new Promise(resolve => { deliver = resolve; }),
+    close: () => state.calls.push('close feed'),
+  };
+  const clip = {frames: [pcm], feed};
+  const send = async event => {
+    deliver(event);
+    await new Promise(setImmediate);
+  };
+  return {...state, clip, send};
+}
+
+test('PCM starts before the stream ends and schedules adjacent 24 kHz buffers', async () => {
+  const {playback, clip, send, calls, sources} = stream();
+  playback.prime();
+  const player = playback.streamPlayer(clip);
+  let ended = 0;
+  player.onplaying = () => calls.push('playing');
+  player.onended = () => ended++;
+  await player.play();
+  assert.equal(sources.length, 1);
+  assert.equal(calls.at(-1), 'playing');
+  const first = sources[0].buffer;
+  assert.equal(first.sampleRate, 24000);
+  assert.deepEqual(Array.from(first.getChannelData(0)), [-1, 0, 32767 / 32768]);
+  await send({pcm});
+  const starts = calls.filter(call => call[0] === 'start').map(call => call[1]);
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1], starts[0] + first.duration);
+  sources[0].onended();
+  assert.equal(ended, 0);
+  await send({voice_end: true});
+  assert.equal(ended, 0);
+  sources[1].onended();
+  sources[1].onended?.();
+  assert.equal(ended, 1);
+  assert.equal(clip.feed, null);
+});
+
+test('PCM cancellation stops queued sources and ignores late frames', async () => {
+  const {playback, clip, send, sources, calls} = stream();
+  playback.prime();
+  const player = playback.streamPlayer(clip);
+  player.onended = player.onerror = () => assert.fail('Cancelled stream emitted an event');
+  await player.play();
+  await send({pcm});
+  player.pause();
+  assert.deepEqual(calls.slice(-5), ['close feed', 'stop', 'disconnect', 'stop', 'disconnect']);
+  assert.ok(sources.every(source => source.onended === null));
+  await send({pcm});
+  assert.equal(sources.length, 2);
+  assert.equal(clip.frames.length, 2);
+});
+
+test('PCM streaming requires a primed context for the selected output', async () => {
+  const {playback, clip, speaker, calls} = stream();
+  assert.ok(!playback.canStream());
+  speaker.value = 'robot-speaker';
+  playback.prime();
+  assert.ok(playback.canStream());
+  const player = playback.streamPlayer(clip);
+  await player.setSinkId(speaker.value);
+  speaker.value = 'other-speaker';
+  assert.ok(!playback.canStream());
+  await assert.rejects(player.play(), /selected speaker/i);
+  assert.deepEqual(calls, ['resume', ['sink', 'robot-speaker']]);
+  const unroutable = setup({canRoute: false});
+  unroutable.speaker.value = speaker.value;
+  unroutable.playback.prime();
+  assert.ok(!unroutable.playback.canStream());
+});
+
+test('malformed PCM after playback starts reports an error and does not complete', async () => {
+  const {playback, clip, send, sources} = stream();
+  playback.prime();
+  const player = playback.streamPlayer(clip);
+  let errors = 0;
+  player.onerror = () => errors++;
+  player.onended = () => assert.fail('Invalid stream completed');
+  await player.play();
+  sources[0].onended();
+  await send({pcm: 'AA=='});
+  assert.equal(errors, 1);
+  assert.equal(sources.length, 1);
+  assert.equal(clip.frames.length, 1);
 });

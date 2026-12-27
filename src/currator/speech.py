@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from typing import Literal
 from urllib.parse import urljoin, urlsplit
 
@@ -117,36 +118,46 @@ async def transcribe_automatic(
     return specialist, review, "rw"
 
 
+VOICE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+
+def voice_payload(text: str) -> dict:
+    """Keep text, speaker and pronunciation guidance identical across transports."""
+    return {
+        "model": "gemini-3.8-flash-lite-tts",
+        "store": False,
+        "input": [{"type": "user_input", "content": [{
+            "type": "text",
+            "text": prepare_for_speech(text),
+            "annotations": [{
+                "type": "speech_metadata",
+                "style": (
+                    "In English, sound like a friend chatting one on one. Speak casually "
+                    "with a warm, easy pace, varied intonation and short natural pauses. "
+                    "Avoid a mechanical rhythm or announcer delivery. "
+                    "In Kinyarwanda, speak warmly, as if chatting with one friend. "
+                    "Use the natural rhythm of the language, breathe at punctuation, "
+                    "and pronounce Kinyarwanda names and vowel sounds carefully. "
+                    "Keep the native tones, vowel lengths and consonant clusters clear, "
+                    "including the first and last syllables. Let the emphasis vary gently. "
+                    "Read only the supplied words."
+                ),
+            }],
+        }]}],
+        "response_format": {"type": "audio"},
+        "generation_config": {
+            "speech_config": [{"voice": "Zubenelgenubi"}],
+        },
+    }
+
+
 async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClient) -> str:
     """Speak the supplied text using the same Gemini voice in both languages."""
     try:
-        payload = {
-            "model": "gemini-3.8-flash-lite-tts",
-            "store": False,
-            "input": [{"type": "user_input", "content": [{
-                "type": "text",
-                "text": prepare_for_speech(text),
-                "annotations": [{
-                    "type": "speech_metadata",
-                    "style": (
-                        "In English, sound like a friend chatting one on one. Speak casually "
-                        "with a warm, easy pace, varied intonation and short natural pauses. "
-                        "Avoid a mechanical rhythm or announcer delivery. "
-                        "In Kinyarwanda, be a warm, relaxed conversation partner. "
-                        "Use the natural rhythm "
-                        "of the language, breathe at punctuation, and pronounce Kinyarwanda "
-                        "names and vowel sounds carefully. Read only the supplied words."
-                    ),
-                }],
-            }]}],
-            "response_format": {"type": "audio"},
-            "generation_config": {
-                "speech_config": [{"voice": "Zubenelgenubi"}],
-            },
-        }
+        payload = voice_payload(text)
         for attempt in range(2):
             response = await client.post(
-                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                VOICE_ENDPOINT,
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json=payload, timeout=28,
             )
@@ -166,6 +177,79 @@ async def currator_voice(text: str, settings: Settings, client: httpx.AsyncClien
         return voice_url(clips)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise UpstreamFailure("I couldn't load the audio. Your reply is still in chat.") from exc
+
+
+async def stream_voice(text: str, settings: Settings, client: httpx.AsyncClient):
+    """Yield 24 kHz mono, signed little-endian PCM from Gemini's speech stream.
+
+    Keep leading quiet samples for natural articulation, but wait for some sound
+    before declaring this voice ready. Only a terminal success commits the clip.
+    """
+    payload = {**voice_payload(text), "stream": True}
+    try:
+        for attempt in range(2):
+            async with client.stream(
+                "POST", VOICE_ENDPOINT, headers={"x-goog-api-key": settings.gemini_api_key},
+                json=payload, timeout=28,
+            ) as response:
+                if response.status_code == 429:
+                    raise VoiceRateLimited("The online voice is busy. Try again shortly.")
+                if response.status_code in {400, 415, 422}:
+                    # A model that rejects streaming can still accept the original WAV request.
+                    break
+                if not attempt and response.status_code in {500, 502, 503, 504}:
+                    await asyncio.sleep(0.35)
+                    continue
+                response.raise_for_status()
+                if not response.headers.get("content-type", "").startswith("text/event-stream"):
+                    raise ValueError("Missing speech event stream")
+                async for frame in _pcm_frames(response):
+                    yield frame
+                return
+        yield await currator_voice(text, settings, client)
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise UpstreamFailure("Speech was interrupted. Your reply is still in chat.") from exc
+
+
+async def _pcm_frames(response: httpx.Response):
+    pending = bytearray()
+    total = 0
+    voiced = False
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        if len(line) > MAX_VOICE_BASE64 + 4096:
+            raise ValueError("Oversized audio event")
+        event = json.loads(line[5:])
+        kind = event["event_type"]
+        if kind == "interaction.completed":
+            if not voiced:
+                raise ValueError("Empty speech")
+            if pending:
+                yield bytes(pending)
+            return
+        if kind in {"interaction.failed", "interaction.cancelled", "error"}:
+            raise ValueError("Speech failed")
+        if kind != "step.delta":
+            continue
+        delta = event["delta"]
+        if delta["type"] != "audio":
+            continue
+        if (delta.get("mime_type") != "audio/l16" or delta.get("channels") != 1
+                or delta.get("sample_rate") != 24000):
+            raise ValueError("Unexpected speech encoding")
+        pcm = base64.b64decode(delta["data"], validate=True)
+        total += len(pcm)
+        if len(pcm) % 2 or pcm.startswith(b"RIFF") or total > MAX_VOICE_BASE64 * 3 // 4:
+            raise ValueError("Invalid PCM")
+        pending.extend(pcm)
+        # First buffer ~120 ms. Keep a little headroom for uneven network delivery.
+        if not voiced:
+            voiced = any(abs(sample) > 32 for sample in memoryview(pcm).cast("h"))
+        if voiced and len(pending) >= 5760:
+            yield bytes(pending)
+            pending.clear()
+    raise ValueError("Incomplete speech")
 
 
 def _read_data(payload: object) -> dict:

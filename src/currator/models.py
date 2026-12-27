@@ -30,6 +30,7 @@ class ChatRequest(BaseModel):
     retrieval: Literal["auto", "on", "off"] = "auto"
     history: list[ChatTurn] | None = Field(default=None, max_length=6)
     include_audio: bool = False
+    stream_voice: bool = False
     venue_demo: bool = False
     allow_pindo_voice: bool = False
     segmented_audio: bool = False

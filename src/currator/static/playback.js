@@ -55,6 +55,92 @@ window.NshutiPlayback = (() => {
     };
   }
 
+  function canStream() {
+    return output?.context.state === 'running' && output.sink === selected() &&
+      typeof output.context.createBuffer === 'function';
+  }
+
+  // Gemini supplies signed 16-bit, mono, 24 kHz samples. Scheduling all buffers
+  // against one clock keeps word boundaries intact even when HTTP chunks arrive in bursts.
+  function streamPlayer(clip) {
+    const context = output?.context;
+    const sources = new Set();
+    let stopped = false;
+    let complete = false;
+    let start = 0;
+    let until = 0;
+    let bytes = 0;
+    const finish = () => {
+      if (!stopped && complete && !sources.size) {
+        stopped = true;
+        player.onended?.();
+      }
+    };
+    const schedule = data => {
+      if (stopped || context !== output?.context || !canStream()) {
+        throw new Error('Check the selected speaker.');
+      }
+      const pcm = atob(data);
+      bytes += pcm.length;
+      if (!pcm.length || pcm.length % 2 || bytes > 2400000) throw new Error('Invalid speech.');
+      const buffer = context.createBuffer(1, pcm.length / 2, 24000);
+      const samples = buffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) {
+        const value = pcm.charCodeAt(i * 2) | (pcm.charCodeAt(i * 2 + 1) << 8);
+        samples[i] = (value << 16 >> 16) / 32768;
+      }
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      sources.add(source);
+      source.onended = () => {
+        sources.delete(source);
+        source.disconnect();
+        finish();
+      };
+      if (!until) start = until = context.currentTime + 0.045;
+      const when = Math.max(until, context.currentTime);
+      source.start(when);
+      until = when + buffer.duration;
+    };
+    const receive = async () => {
+      while (!stopped && clip.feed) {
+        const event = await clip.feed.next();
+        if (stopped) return;
+        if (event.voice_end === true) {
+          clip.feed.close();
+          clip.feed = null;
+          break;
+        }
+        if (typeof event.pcm !== 'string') throw new Error('Interrupted voice.');
+        schedule(event.pcm);
+        clip.frames.push(event.pcm);
+      }
+      complete = true;
+      finish();
+    };
+    const player = {
+      get currentTime() { return Math.max(0, Math.min(context.currentTime, until) - start); },
+      setSinkId: id => context.setSinkId(id),
+      async play() {
+        for (const frame of clip.frames) schedule(frame);
+        this.onplaying?.();
+        void receive().catch(() => { if (!stopped) this.onerror?.(); });
+      },
+      pause() {
+        stopped = true;
+        clip.feed?.close();
+        for (const source of sources) {
+          source.onended = null;
+          source.stop();
+          source.disconnect();
+        }
+        sources.clear();
+      },
+    };
+    return player;
+  }
+
   // Browser speech synthesis cannot target a specific speaker. Only use an installed
   // voice when the visitor chose the system output. No remote voices or translations.
   function localVoice(lang) {
@@ -97,5 +183,5 @@ window.NshutiPlayback = (() => {
     };
   }
 
-  return {prime, player, localPlayer, localVoice};
+  return {prime, player, localPlayer, localVoice, canStream, streamPlayer};
 })();
